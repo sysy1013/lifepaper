@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""종결 어미 분포·'AI 티 줄이기' 결과 검증 (순수 로직·결정적, API 불필요).
+
+문장 분리·어미 키·'같은 어미 반복' 판정은 core.aitell 내부 구현을 그대로 가져다 써서
+AI 티 점검 화면과 판정 기준이 어긋나지 않게 한다(로직 중복 없음).
+core.gemini.polish_natural이 AI 결과를 받은 뒤 validate_polish로 통과 여부를 정한다.
+판별기 회피 보장이 아니라 '사실은 그대로, 문체만 덜 단조롭게'를 확인하는 안전장치다.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+
+from core.aitell import _ending, _ending_findings, _sentences, ai_tell_report
+from core.rules import collect_style_issues, neis_bytes, rule_based_filter
+
+# 한글 음절 받침 번호 (유니코드 한글 음절 = 0xAC00 + (초성*21 + 중성)*28 + 종성)
+_JONG_M = 16  # ㅁ (함·임·됨·음·보임·드러남)
+_JONG_LM = 10  # ㄻ (이끎·삶)
+_HANGUL_FIRST, _HANGUL_LAST = 0xAC00, 0xD7A3
+_WORD_RE = re.compile(r"[가-힣A-Za-z0-9]+")
+
+# 사실 토큰: 숫자열, 따옴표·낫표 안 표현, 마스킹 토큰, 영문 낱말
+_Q = (
+    (chr(0x300C), chr(0x300D)),  # 「 」
+    (chr(0x300E), chr(0x300F)),  # 『 』
+    (chr(0x201C), chr(0x201D)),  # “ ”
+    (chr(0x2018), chr(0x2019)),  # ‘ ’
+    ('"', '"'),
+    ("'", "'"),
+    (chr(0x300A), chr(0x300B)),  # 《 》 (마스킹 토큰 《비공개n》 포함)
+    ("<", ">"),
+)
+_QUOTE_RES = [re.compile(re.escape(a) + r"([^" + re.escape(a + b) + r"\n]{1,40})" + re.escape(b)) for a, b in _Q]
+_DIGIT_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+#.\-]*")
+
+
+def split_sentences(text: str) -> list[str]:
+    """AI 티 점검과 같은 기준으로 문장을 나눈다."""
+    return _sentences(text)
+
+
+def ending_key(sentence: str) -> str:
+    """AI 티 점검과 같은 종결 어미 키('함'·'임'·'보임'·'드러남'…)."""
+    return _ending(sentence)
+
+
+def _is_nominal_syllable(ch: str) -> bool:
+    code = ord(ch)
+    if not (_HANGUL_FIRST <= code <= _HANGUL_LAST):
+        return False
+    return (code - _HANGUL_FIRST) % 28 in (_JONG_M, _JONG_LM)
+
+
+def ending_class(sentence: str) -> str:
+    """문장 끝 갈래.
+
+    - 'compound:<어미>' : '보임'·'드러남'·'돋보임' 같은 묶음 어미
+    - 'nominal:<글자>'  : 받침 ㅁ/ㄻ 명사형 종결('~함'·'~임'·'~됨'·'~음'·'~이끎')
+    - 'plain'           : 서술형 종결('~했다', '~한다', '~해요') — 개조식 아님
+    - 'noun'            : 명사(구)로 끝남('~한 태도', '~탐구')
+    - ''                : 낱말 없음
+    """
+    words = _WORD_RE.findall(sentence or "")
+    if not words:
+        return ""
+    key = _ending(sentence)
+    if len(key) >= 2:
+        return f"compound:{key}"
+    if words[-1][-1] in _PLAIN_FINAL and len(words[-1]) >= 2:
+        return "plain"
+    if _is_nominal_syllable(words[-1][-1]):
+        return f"nominal:{key}"
+    return "noun"
+
+
+def ending_stats(text: str) -> dict:
+    """종결 어미 분포. repeated는 aitell '같은 어미 반복' 지적과 같은 판정이다.
+
+    반환: {sentences, counts{어미: 횟수}, top, top_count, ratio, repeated, detail, classes}
+    """
+    sents = _sentences(text or "")
+    ends = [e for e in (_ending(s) for s in sents) if e]
+    counts = Counter(ends)
+    top, top_count = counts.most_common(1)[0] if counts else ("", 0)
+    found = _ending_findings(sents)
+    return {
+        "sentences": len(sents),
+        "counts": dict(counts),
+        "top": top,
+        "top_count": top_count,
+        "ratio": round(top_count / len(ends), 3) if ends else 0.0,
+        "repeated": bool(found),
+        "detail": found[0]["detail"] if found else "",
+        "classes": dict(Counter(ending_class(s) for s in sents)),
+    }
+
+
+_PLAIN_FINAL = ("다", "요", "까")
+
+
+def non_nominal_endings(text: str) -> int:
+    """개조식이 아닌 종결 개수.
+
+    check_draft의 style_endings(~했다·~한다·~입니다 …)와, 그 정규식이 놓치는 일반 서술형
+    ('~모았다', '~모은다' 등 '다/요/까'로 끝나는 문장) 중 큰 값을 쓴다.
+    """
+    style = sum(
+        1 for i in collect_style_issues(text or "") if i.get("rule_id") == "style_ending"
+    )
+    plain = sum(1 for s in _sentences(text or "") if ending_class(s) == "plain")
+    return max(style, plain)
+
+
+def fact_tokens(text: str) -> set[str]:
+    """그대로 남아야 하는 토큰: 숫자열, 따옴표·낫표 안 표현, 《비공개n》, 영문 낱말."""
+    text = text or ""
+    toks = set(_DIGIT_RE.findall(text)) | set(_LATIN_RE.findall(text))
+    for rx in _QUOTE_RES:
+        toks |= {m.strip() for m in rx.findall(text) if m.strip()}
+    return {t.strip(".,-") for t in toks if t.strip(".,-")}
+
+
+def fact_token_problems(before: str, after: str) -> list[str]:
+    """사실 토큰 비교. 빠진 토큰·새로 생긴 숫자가 있으면 사유 줄을 돌려준다."""
+    probs = []
+    b, a = fact_tokens(before), fact_tokens(after)
+    missing = sorted(t for t in b if t not in (after or ""))
+    if missing:
+        probs.append("원문의 숫자·고유 표현이 빠짐: " + ", ".join(f"「{t}」" for t in missing[:5]))
+    new_digits = sorted(t for t in a if _DIGIT_RE.fullmatch(t) and t not in (before or ""))
+    if new_digits:
+        probs.append("원문에 없는 숫자가 생김: " + ", ".join(f"「{t}」" for t in new_digits[:5]))
+    return probs
+
+
+def _violations(text: str, custom_words) -> int:
+    return len(rule_based_filter(text or "", list(custom_words or []), include_hints=False))
+
+
+def validate_polish(
+    before: str,
+    after: str,
+    *,
+    limit_chars: int | None = None,
+    custom_words=None,
+    tolerance: float = 0.08,
+    fact_before: str | None = None,
+    fact_after: str | None = None,
+) -> dict:
+    """AI가 다듬은 결과(after)를 원문(before)과 비교해 통과 여부를 정한다.
+
+    규칙(하나라도 어기면 실패):
+      a) 기재 금지 의심(rule_based_filter + custom_words) 개수가 늘지 않음
+      b) 글자 수 ±tolerance 이내, 한도(limit_chars 글자·limit_chars*3 NEIS Byte) 이내
+         (원문이 이미 한도를 넘었으면 원문보다 늘지 않음)
+      c) AI 티가 나아짐: 점수가 오르지 않고, 원문에 '같은 어미 반복'이 있었으면 그 비율이 줄어듦,
+         없었으면 점수가 줄어듦
+      d) 숫자·따옴표/낫표 표현·마스킹 토큰·영문 낱말이 모두 남고 새 숫자가 없음
+         (fact_before/fact_after가 있으면 그것으로 비교 — 마스킹된 전송본끼리 비교할 때)
+      e) 개조식이 아닌 종결이 늘지 않음
+    반환: {ok, reasons, before_stats, after_stats, before_score, after_score}
+    """
+    before, after = before or "", (after or "").strip()
+    reasons: list[str] = []
+    bs, as_ = ending_stats(before), ending_stats(after)
+    b_score, a_score = ai_tell_report(before)["score"], ai_tell_report(after)["score"]
+    out = {
+        "ok": False,
+        "reasons": reasons,
+        "before_stats": bs,
+        "after_stats": as_,
+        "before_score": b_score,
+        "after_score": a_score,
+    }
+    if not after:
+        reasons.append("빈 결과")
+        return out
+    if after == before.strip():
+        reasons.append("바뀐 곳이 없음")
+        return out
+
+    # a) 기재 금지 의심 표현
+    vb, va = _violations(before, custom_words), _violations(after, custom_words)
+    if va > vb:
+        reasons.append(f"기재 금지 의심 표현이 늘어남({vb}→{va}건)")
+
+    # b) 분량·한도
+    n_b, n_a = len(before), len(after)
+    allow = max(math.ceil(n_b * tolerance), 2)
+    if abs(n_a - n_b) > allow:
+        reasons.append(f"분량이 ±{int(tolerance * 100)}%를 벗어남({n_b}→{n_a}자)")
+    if limit_chars:
+        lim_b = int(limit_chars) * 3
+        cap_chars = max(int(limit_chars), n_b)
+        cap_bytes = max(lim_b, neis_bytes(before))
+        if n_a > cap_chars or neis_bytes(after) > cap_bytes:
+            reasons.append(
+                f"한도 초과({n_a}자/{neis_bytes(after)}Byte, 한도 {limit_chars}자/{lim_b}Byte)"
+            )
+
+    # c) AI 티 개선
+    if a_score > b_score:
+        reasons.append(f"AI 티 점수가 오름({b_score}→{a_score})")
+    elif bs["repeated"]:
+        if not (as_["ratio"] < bs["ratio"] or not as_["repeated"]):
+            reasons.append(
+                f"같은 어미 반복이 줄지 않음(「~{bs['top']}」 {bs['top_count']}회 → "
+                f"「~{as_['top']}」 {as_['top_count']}회)"
+            )
+    elif a_score >= b_score:
+        reasons.append(f"AI 티 점수가 줄지 않음({b_score}→{a_score})")
+
+    # d) 사실 토큰
+    reasons.extend(
+        fact_token_problems(
+            before if fact_before is None else fact_before,
+            after if fact_after is None else fact_after,
+        )
+    )
+
+    # e) 개조식 종결
+    eb, ea = non_nominal_endings(before), non_nominal_endings(after)
+    if ea > eb:
+        reasons.append(f"개조식이 아닌 종결이 늘어남({eb}→{ea}곳)")
+
+    out["ok"] = not reasons
+    return out
+
+
+def needs_polish(text: str, min_score: int = 30) -> bool:
+    """자동 다듬기 대상: '같은 어미 반복'이 있거나 AI 티 점수가 min_score 이상."""
+    if not (text or "").strip():
+        return False
+    rep = ai_tell_report(text)
+    return any(f["kind"] == "repeated_ending" for f in rep["findings"]) or rep["score"] >= min_score
+
+
+def change_summary(v: dict) -> str:
+    """'같은 어미 5→2회 · AI 티 점수 46→22' 형식 요약."""
+    bs, as_ = v["before_stats"], v["after_stats"]
+    parts = []
+    if bs["top_count"]:
+        after_cnt = as_["counts"].get(bs["top"], 0)
+        parts.append(f"같은 어미 {bs['top_count']}→{after_cnt}회")
+    parts.append(f"AI 티 점수 {v['before_score']}→{v['after_score']}")
+    return " · ".join(parts)

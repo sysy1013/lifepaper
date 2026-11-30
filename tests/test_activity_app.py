@@ -233,8 +233,8 @@ def test_gate_blocks_when_risk(make_app, monkeypatch):
 def test_generation_success_shows_draft_check_aitell_notice(make_app, monkeypatch):
     seen = {}
 
-    def fake(section, inputs, major, style_examples, api_key, mask_map, target_len=None, custom_words=None):
-        seen.update(section=section, inputs=dict(inputs), style=list(style_examples))
+    def fake(section, inputs, major, style_examples, api_key, mask_map, target_len=None, custom_words=None, auto_diversify=None):
+        seen.update(section=section, inputs=dict(inputs), style=list(style_examples), auto=auto_diversify)
         return {
             "text": GOOD,
             "repaired": False,

@@ -89,7 +89,9 @@ from core.gemini import (
     generate_activity_draft_masked,
     adjust_length_with_gemini,
     assess_quality_with_gemini,
+    auto_polish_text,
     category_for_neis_item,
+    polish_natural,
     generate_draft_with_gemini,
     get_active_model,
     proofread_with_gemini,
@@ -1837,6 +1839,16 @@ with st.sidebar:
     )
     set_active_model(MODEL_CHOICES[model_choice])
 
+    auto_polish = st.toggle(
+        "✍️ AI 티 줄이기 — 어미 자동 다양화·문장 다듬기 (AI 호출 1회 추가)",
+        value=True,
+        key="auto_polish",
+        help="초안을 만든 뒤 같은 어미 반복·상투 표현이 많으면 AI가 사실은 그대로 두고 문장만 한 번 더 "
+        "다듬습니다. 숫자·고유 표현·분량·한도·개조식 종결·기재 금지 검사를 통과할 때만 바꾸고, "
+        "통과하지 못하면 원래 초안을 그대로 둡니다. AI 판별기 회피를 보장하지 않으며 최종 확인은 "
+        "교사가 해야 합니다(2026 기재요령 p.19).",
+    )
+
     custom_words_raw = st.text_area(
         "사용자 정의 금칙어 (선택)",
         height=90,
@@ -2223,6 +2235,65 @@ def _act_limit(sec, club_type: str) -> tuple[int, str]:
         return 0, str(e)
 
 
+def render_polish_note(note: str) -> None:
+    """자동·수동 'AI 티 줄이기' 결과 한 줄 안내."""
+    if note:
+        icon = "✍️" if "적용됨" in note else "ℹ️"
+        st.caption(f"{icon} {note} — 사실·숫자·분량·종결 검증을 통과한 경우에만 바꿉니다(최종 확인은 교사).")
+
+
+def render_polish_button(
+    state_key: str,
+    limit_chars: int | None,
+    widget_key: str,
+    clear_keys: tuple[str, ...] = (),
+) -> None:
+    """현재 본문(state_key)에 '✍️ 어미 다듬기'(polish_natural)를 수동 실행한다.
+
+    공통 게이트(render_risk_gate)·마스킹 전송·되돌리기(push_undo)·실행 상태 안내를 다른 전송 경로와 같게 쓴다.
+    """
+    current = st.session_state.get(state_key, "")
+    if not current.strip():
+        return
+    note_key = f"{widget_key}_polish_note"
+    pmap, _pauto = masked_ctx([current, major])
+    pok = render_risk_gate([current], f"{widget_key}_polish_risk_ack", pmap)
+    if st.button(
+        "✍️ 어미 다듬기",
+        key=f"{widget_key}_polish",
+        use_container_width=True,
+        disabled=not pok,
+        help="사실은 그대로 두고 같은 어미 반복·상투 표현·번역투만 다듬습니다(AI 호출 1회, 검증 실패 시 1회 더). "
+        "검증을 통과하지 못하면 본문을 바꾸지 않습니다.",
+    ):
+        if not api_key.strip():
+            st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
+        else:
+            try:
+                with st.spinner(f"문장 다듬는 중… ({get_active_model()})"):
+                    res = polish_natural(
+                        current,
+                        api_key,
+                        limit_chars=limit_chars or None,
+                        custom_words=custom_words,
+                        mask_map=pmap,
+                    )
+                note_ai_ok()
+            except Exception as e:
+                st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+            else:
+                st.session_state[note_key] = res["note"]
+                if res["changed"]:
+                    push_undo(state_key, current)
+                    st.session_state[state_key] = res["text"]
+                    for k in clear_keys:
+                        st.session_state.pop(k, None)
+                    record_history("어미 다듬기", res["text"])
+                    st.rerun()
+    render_action_status(api_key, gate_ok=pok)
+    render_polish_note(st.session_state.get(note_key, ""))
+
+
 def render_activity_check(sec, draft: str, club_type: str) -> None:
     """생성·편집된 초안 점검: 분량(글자·NEIS 바이트), 기재 금지(오류 리포트), 개조식 종결, AI 티."""
     words = list(custom_words) + [w for w, _ in mask_map]
@@ -2364,6 +2435,7 @@ def render_activity_draft(sec_key: str) -> None:
                         api_key,
                         send_map,
                         custom_words=custom_words,
+                        auto_diversify=auto_polish,
                     )
                 note_ai_ok()
             except ActivityNotAllowed as e:
@@ -2382,7 +2454,9 @@ def render_activity_draft(sec_key: str) -> None:
                     "auto": send_auto,
                     "club_type": club_type,
                     "inputs": dict(inputs),
+                    "endings_note": res.get("endings_note") or "",
                 }
+                st.session_state.pop(f"act_sec_{sec.key}_polish_note", None)
                 st.session_state.pop(f"lenadj_res_act_sec_{sec.key}", None)
                 record_history(f"{sec.name} 초안", res["text"])
 
@@ -2403,6 +2477,7 @@ def render_activity_draft(sec_key: str) -> None:
             + "\n".join(f"- {_md_escape(v)}" for v in meta["gen_violations"])
         )
     render_auto_mask_note(meta.get("auto") or [])
+    render_polish_note(meta.get("endings_note") or "")
 
     edit_key = f"act_sec_edit_{sec.key}"
     edited = synced_text_area(
@@ -2420,8 +2495,10 @@ def render_activity_draft(sec_key: str) -> None:
 
     render_activity_check(sec, draft, meta.get("club_type", club_type))
 
-    adj_map, adj_auto = masked_ctx([draft, major])
     lim = _act_limit(sec, meta.get("club_type", club_type))[0] or sec.limit_chars
+    render_polish_button(text_key, lim, f"act_sec_{sec.key}")
+
+    adj_map, adj_auto = masked_ctx([draft, major])
     if lim >= 100:
         render_length_adjuster(text_key, api_key, adj_map, lim, f"act_sec_{sec.key}")
 
@@ -3736,6 +3813,7 @@ else:
         st.session_state.pop("draft_text", None)
         st.session_state.pop("batch_drafts", None)
         st.session_state.pop("draft_variants", None)
+        st.session_state.pop("draft_variant_notes", None)
         st.session_state.pop("quality_draft", None)
         st.session_state.pop("proofread_draft", None)
 
@@ -3809,9 +3887,19 @@ else:
                         style_examples=masked_style_examples,
                         category=draft_category,
                     )
+                    # 같은 작업 스레드에서 자동 'AI 티 줄이기'(대상일 때만 1회, 검증 실패 시 원문 유지)
+                    pol = auto_polish_text(
+                        remove_mask(draft, bdraft_map),
+                        api_key,
+                        limit_chars=neis_limit or None,
+                        custom_words=custom_words,
+                        mask_map=bdraft_map,
+                        enabled=auto_polish,
+                    )
                     return {
                         "name": stem,
-                        "draft": remove_mask(draft, bdraft_map),
+                        "draft": pol["text"],
+                        "polish_note": pol["note"],
                         "error": "",
                         "major": eff_major,
                         "row_major": row_major,
@@ -3852,30 +3940,40 @@ else:
                 "observations": masked_observations,
             }
 
-            def _single_draft_job(_idx: int = 0) -> tuple[str, str]:
+            def _single_draft_job(_idx: int = 0) -> tuple[str, str, str]:
+                """(복원된 초안, 오류, 자동 다듬기 안내). 다듬기는 같은 스레드에서 실행."""
                 try:
-                    return (
-                        generate_draft_with_gemini(
-                            masked_subject,
-                            masked_major,
-                            masked_performance,
-                            masked_self_eval,
-                            target_len,
-                            api_key,
-                            style_examples=masked_style_examples,
-                            category=draft_category,
-                            observations=masked_observations,
-                        ),
-                        "",
+                    gen_text = generate_draft_with_gemini(
+                        masked_subject,
+                        masked_major,
+                        masked_performance,
+                        masked_self_eval,
+                        target_len,
+                        api_key,
+                        style_examples=masked_style_examples,
+                        category=draft_category,
+                        observations=masked_observations,
                     )
                 except Exception as e:
-                    return ("", safe_error(e))
+                    return ("", safe_error(e), "")
+                pol = auto_polish_text(
+                    remove_mask(gen_text, sdraft_map),
+                    api_key,
+                    limit_chars=neis_limit or None,
+                    custom_words=custom_words,
+                    mask_map=sdraft_map,
+                    enabled=auto_polish,
+                )
+                return (pol["text"], "", pol["note"])
 
+            st.session_state.pop("draft_polish_note", None)
+            st.session_state.pop("draft_manual_polish_note", None)
             if dual_draft:
                 # ── 2버전 동시 생성 ──
                 outs = run_parallel(2, _single_draft_job, "2버전 생성 중…")
-                variants = [remove_mask(d, sdraft_map) for d, _ in outs]
-                errors = [err for _, err in outs if err]
+                variants = [d for d, _, _ in outs]
+                errors = [err for _, err, _ in outs if err]
+                st.session_state["draft_variant_notes"] = [n for _, _, n in outs]
                 if any(not v.strip() for v in variants):
                     st.error(
                         "❌ 2버전 생성 실패: " + "; ".join(errors)
@@ -3887,11 +3985,12 @@ else:
                     st.session_state["draft_context"] = draft_context
             else:
                 with st.spinner(f"세특 초안 생성 중… ({get_active_model()})"):
-                    draft, err = _single_draft_job()
+                    draft, err, pnote = _single_draft_job()
                     if err:
                         st.error(f"❌ Gemini API 호출 실패: {err}")
                     else:
-                        st.session_state["draft_text"] = remove_mask(draft, sdraft_map)
+                        st.session_state["draft_text"] = draft
+                        st.session_state["draft_polish_note"] = pnote
                         record_history(
                             f"초안: {subject or '무제'}", st.session_state["draft_text"]
                         )
@@ -3903,15 +4002,19 @@ else:
         st.divider()
         render_step(2, "버전 비교")
         col_a, col_b = st.columns(2)
-        for col, label, v, sel_key in (
-            (col_a, "버전 A", variants[0], "select_a"),
-            (col_b, "버전 B", variants[1], "select_b"),
+        vnotes = list(st.session_state.get("draft_variant_notes") or []) + ["", ""]
+        for col, label, v, sel_key, vnote in (
+            (col_a, "버전 A", variants[0], "select_a", vnotes[0]),
+            (col_b, "버전 B", variants[1], "select_b", vnotes[1]),
         ):
             # 다시 생성하면 새 버전이 보이도록 동기화하고, 고친 내용을 그대로 선택한다.
             v = synced_text_area(col, label, f"variant_{sel_key}", v, height=280)
             col.caption(f"{len(v):,}자 · {neis_bytes(v):,}B")
+            if vnote:
+                col.caption(("✍️ " if "적용됨" in vnote else "ℹ️ ") + vnote)
             if col.button("✅ 이 버전 선택", key=sel_key, use_container_width=True):
                 st.session_state["draft_text"] = v
+                st.session_state["draft_polish_note"] = vnote
                 record_history("초안(버전 선택)", v)
                 st.session_state.pop("draft_variants", None)
                 st.rerun()
@@ -3923,6 +4026,7 @@ else:
         render_step(2, "생성된 세특 초안")
 
         st.text_area("초안 (복사해서 사용하세요)", value=draft, height=280)
+        render_polish_note(st.session_state.get("draft_polish_note", ""))
         render_final_checklist("draft")
         render_undo_button("draft_text", "초안", "undo_draft")
         render_length_metrics(draft, neis_limit)
@@ -3939,6 +4043,12 @@ else:
             clear_keys=("quality_draft", "proofread_draft"),
         )
         render_style_warnings(draft)
+        render_polish_button(
+            "draft_text",
+            neis_limit or None,
+            "draft_manual",
+            clear_keys=("quality_draft", "proofread_draft"),
+        )
 
         draft_findings = rule_based_filter(draft, custom_words, include_hints=False)
         if draft_findings:
@@ -4001,6 +4111,8 @@ else:
                         record_history(
                             "초안(피드백 반영)", st.session_state["draft_text"]
                         )
+                        st.session_state.pop("draft_polish_note", None)
+                        st.session_state.pop("draft_manual_polish_note", None)
                         st.session_state.pop("quality_draft", None)
                         st.session_state.pop("proofread_draft", None)
                         st.rerun()
@@ -4172,6 +4284,7 @@ else:
                 )
                 if b.get("length_note"):
                     st.caption(f"📏 분량 맞추기: {b['length_note']}")
+                render_polish_note(b.get("polish_note") or "")
                 findings = rule_based_filter(b["draft"], custom_words, include_hints=False)
                 if findings:
                     st.warning(

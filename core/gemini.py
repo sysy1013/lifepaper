@@ -8,9 +8,10 @@ import re
 import threading
 import time
 
+from core.aitell import HUMANIZE_RULES, ai_tell_report
 from core.masking import apply_mask, remove_mask
 from core.review import merge_findings, rule_findings_for_review, unmask_findings
-from core.rules import HINT_TO_CATEGORY, rule_based_filter
+from core.rules import HINT_TO_CATEGORY, neis_bytes, rule_based_filter
 from core.security import sanitize_exception
 from core.textclean import clean_ai_text, strip_invisible
 
@@ -490,7 +491,9 @@ REWRITE_SYSTEM_PROMPT = """너는 교육부 '학교생활기록부 기재요령'
 
 [출력 규칙]
 - 수정된 전체 본문만 출력한다. 설명, 제목, 마크다운 서식을 붙이지 않는다.
-"""
+
+아래 문장 원칙은 위반 표현을 바꿔 쓰는 부분에 적용한다(나머지 원문 유지 원칙이 우선).
+""" + HUMANIZE_RULES + "\n"
 
 
 def rewrite_with_gemini(
@@ -605,7 +608,8 @@ DRAFT_SYSTEM_PROMPT = """너는 교육부 '학교생활기록부 기재요령'�
 
 [출력 규칙]
 - 완성된 세특 초안 본문만 출력한다. 제목, 인사말, 부가 설명, 마크다운 서식을 붙이지 않는다.
-"""
+
+""" + HUMANIZE_RULES + "\n"
 
 
 # NEIS 항목별 작성 원칙 (세특 외 항목은 성격에 맞는 서술 지침을 추가로 주입)
@@ -867,7 +871,9 @@ ADJUST_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기�
 
 [출력 규칙]
 - 조절된 본문만 출력한다. 설명·제목·서식을 붙이지 않는다.
-"""
+
+아래 문장 원칙은 줄이거나 풀어 쓰며 새로 고치는 부분에 적용한다(사실 유지·목표 분량이 우선).
+""" + HUMANIZE_RULES + "\n"
 
 
 def adjust_length_with_gemini(text: str, target_len: int, api_key: str) -> str:
@@ -1063,6 +1069,7 @@ def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
         f"[이 항목의 작성 원칙]\n{guide}",
         f"[이 항목의 기재 금지 사항]\n{forbidden}",
         NATURAL_STYLE_RULES,
+        HUMANIZE_RULES,
     ]
     if limit == SELF_CLUB_LIMIT_CHARS:
         parts.append(
@@ -1107,12 +1114,16 @@ def generate_activity_draft(
     api_key: str,
     target_len: int | None = None,
     custom_words: list[str] | None = None,
+    auto_diversify: bool | None = None,
 ) -> dict:
     """창체(자율·자치/동아리/진로)·행특 초안을 생성하고 규칙 검사 후 필요하면 1회 수정한다.
 
     inputs: core.activities.SECTIONS[section].inputs의 key → 값(이미 마스킹된 문자열).
+    auto_diversify(None이면 모듈 AUTO_DIVERSIFY): 수정 루프 뒤 '같은 어미 반복'·AI 티가 크면
+    polish_natural을 1회(검증 실패 시 재시도 1회) 돌리고 검증을 통과한 경우에만 바꾼다.
     반환: {"text", "repaired", "violations"(남은 위반 설명 줄), "check"(check_draft 결과),
-           "ai_tell"(aitell 리포트), "notice"(교사 최종 확인 안내)}
+           "ai_tell"(aitell 리포트), "notice"(교사 최종 확인 안내),
+           "endings_diversified"(bool), "endings_note"(적용/생략 안내, 대상 아니면 "")}
     예외: 입력 자료가 비면 ValueError, 정규 외 학교스포츠클럽이면 ActivityNotAllowed(ValueError).
     """
     from core.activities import check_draft, get_section, input_text_present, violation_lines
@@ -1141,6 +1152,17 @@ def generate_activity_draft(
         check = check_draft(sec, text, inputs, custom_words)
         problems = violation_lines(check)
         repaired = True
+    pol = auto_polish_text(
+        text,
+        api_key,
+        limit_chars=check["limit_chars"],
+        custom_words=custom_words,
+        enabled=AUTO_DIVERSIFY if auto_diversify is None else auto_diversify,
+    )
+    if pol["changed"]:
+        text = pol["text"]
+        check = check_draft(sec, text, inputs, custom_words)
+        problems = violation_lines(check)
     return {
         "text": text,
         "repaired": repaired,
@@ -1148,6 +1170,8 @@ def generate_activity_draft(
         "check": check,
         "ai_tell": ai_tell_report(text),
         "notice": ACTIVITY_AI_NOTICE,
+        "endings_diversified": pol["changed"],
+        "endings_note": pol["note"],
     }
 
 
@@ -1160,16 +1184,19 @@ def generate_activity_draft_masked(
     mask_map: list[tuple[str, str]],
     target_len: int | None = None,
     custom_words: list[str] | None = None,
+    auto_diversify: bool | None = None,
 ) -> dict:
     """입력·진로·문체 예시를 마스킹해 생성하고, 결과를 복원한 뒤 원문 기준으로 다시 검사한다.
 
     복원하면 가렸던 단어(학교명 등)가 되살아날 수 있으므로 복원본을 mask 단어를 금칙어로 넣어
     재검사하고 그 결과를 check/violations에 반영한다(추가 API 호출 없음).
+    자동 'AI 티 줄이기'는 복원본 기준으로 분량·금칙어를 재야 하므로 여기서(마스킹해 전송) 돌린다.
     """
     from core.activities import check_draft, violation_lines
     from core.aitell import ai_tell_report
 
     mask_map = mask_map or []
+    enabled = AUTO_DIVERSIFY if auto_diversify is None else auto_diversify
     masked_inputs = {
         k: apply_mask(v, mask_map) if isinstance(v, str) else v for k, v in (inputs or {}).items()
     }
@@ -1181,14 +1208,194 @@ def generate_activity_draft_masked(
         api_key,
         target_len=target_len,
         custom_words=custom_words,
+        auto_diversify=False,
     )
     text = remove_mask(result["text"], mask_map)
     words = list(custom_words or []) + [w for w, _t in mask_map]
     check = check_draft(section, text, inputs, words)
+    pol = auto_polish_text(
+        text,
+        api_key,
+        limit_chars=check["limit_chars"],
+        custom_words=words,
+        mask_map=mask_map,
+        enabled=enabled,
+    )
+    if pol["changed"]:
+        text = pol["text"]
+        check = check_draft(section, text, inputs, words)
     result.update(
         text=text,
         check=check,
         violations=violation_lines(check),
         ai_tell=ai_tell_report(text),
+        endings_diversified=pol["changed"],
+        endings_note=pol["note"],
     )
     return result
+
+
+# ──────────────────────────────────────────────
+# Gemini 'AI 티 줄이기' — 어미 다양화 + 상투어·번역투 완화를 한 번의 호출로
+# 결과는 core.endings.validate_polish로 검증하고, 통과하지 못하면 원문을 그대로 돌려준다.
+# 판별기 회피 보장이 아니며, 최종 확인은 교사 몫(2026 기재요령 p.19).
+# ──────────────────────────────────────────────
+AUTO_DIVERSIFY = True  # 초안 생성 뒤 자동 다듬기 기본값 (UI 토글·인자로 끌 수 있음)
+POLISH_TOLERANCE = 0.08
+POLISH_SKIPPED_NOTE = "어미 자동 다양화 생략(검증 실패)"
+POLISH_ERROR_NOTE = "어미 자동 다양화 생략(AI 호출 실패)"
+
+POLISH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 학교생활기록부 문장을 다듬는 퇴고 담당자다.
+주어진 생기부 본문의 '사실'은 한 글자도 바꾸지 않고, 문장의 결만 사람이 쓴 것처럼 자연스럽게 다듬는다.
+
+[반드시 지킬 것 — 아래 문장 원칙보다 항상 우선]
+1. 모든 사실·숫자·이름·고유 표현·활동 순서를 그대로 둔다. 숫자와 따옴표·낫표 안 표현, 《비공개n》 표시, 영문 낱말은 글자 그대로 남긴다.
+2. 새로운 사실(활동·수치·역할·기간·산출물·결과·감정)을 절대 더하지 않는다. 없는 내용으로 빈자리를 채우지 않는다.
+3. 개조식 명사형 종결을 유지한다(~함, ~음, ~임, ~됨, ~보임, ~드러남, ~돋보임, ~기록함, '~한 점이 눈에 띔' 같은 명사구 맺음). '~했다', '~한다', '~입니다' 같은 서술형 종결을 쓰지 않는다.
+4. 같은 종결 어미가 이어지면 내용에 맞는 다른 동사로 바꿔 맺는다. 뜻이 그대로일 때만 두 문장을 합치거나 한 문장을 나눈다.
+5. 분량은 원문 글자 수의 ±8% 안에서 유지하고, 주어진 글자·NEIS Byte 한도를 넘지 않는다.
+6. 기재 금지 표현을 새로 만들지 않는다. 학생 이름·1인칭·2인칭·인칭 대명사를 쓰지 않는다.
+7. 마크다운·글머리표·번호·제목·설명 없이 다듬은 본문만 출력한다.
+
+""" + HUMANIZE_RULES + "\n"
+
+
+def _polish_prompt(text: str, limit_chars: int | None, reasons: list[str] | None = None) -> str:
+    """전송용(마스킹된) 본문으로 다듬기 요청문을 만든다. 실패 사유는 숫자·마스킹 토큰만 담는다."""
+    from core.endings import ending_stats
+
+    rep = ai_tell_report(text or "")
+    st = ending_stats(text)
+    parts = [f"[원문 — 공백 포함 {len(text)}자, {neis_bytes(text)}Byte]\n{text}"]
+    if limit_chars:
+        parts.append(f"[한도]\n{int(limit_chars)}자 이내, {int(limit_chars) * 3}Byte 이내")
+    parts.append(
+        f"[허용 분량]\n{int(len(text) * (1 - POLISH_TOLERANCE))}~{int(len(text) * (1 + POLISH_TOLERANCE))}자"
+    )
+    if st["top_count"]:
+        parts.append(
+            f"[현재 종결 어미]\n「~{st['top']}」 {st['top_count']}/{st['sentences']}문장 — 내용에 맞게 다양하게 바꿀 것"
+        )
+    hints = [f"- {f['title']}: {f['hint']}" for f in rep["findings"]]
+    if hints:
+        parts.append("[고칠 지점 (AI 티 점검)]\n" + "\n".join(hints))
+    if reasons:
+        parts.append(
+            "[직전 결과가 검증에 실패한 이유 — 이번에는 반드시 피할 것]\n"
+            + "\n".join(f"- {r}" for r in reasons)
+        )
+    parts.append("사실은 그대로 두고 문장만 자연스럽게 다듬은 본문만 출력하라.")
+    return "\n\n".join(parts)
+
+
+def polish_natural(
+    text: str,
+    api_key: str,
+    *,
+    limit_chars: int | None = None,
+    custom_words: list[str] | None = None,
+    mask_map: list[tuple[str, str]] | None = None,
+) -> dict:
+    """어미 다양화 + 상투어·번역투 완화를 Gemini 1회(검증 실패 시 사유를 붙여 1회 더)로 처리한다.
+
+    text는 실제(복원된) 본문. mask_map이 있으면 마스킹해 보내고 결과를 복원한 뒤 검증한다
+    (사실 토큰은 마스킹된 전송본끼리, 분량·금칙어·종결·AI 티는 복원본끼리 비교).
+    검증(core.endings.validate_polish)을 끝내 통과하지 못하면 원문을 그대로 돌려준다.
+    첫 호출의 API 오류는 그대로 올린다(호출부가 safe_error로 표시). 재시도 호출 오류는 원문 유지.
+    반환: {text, changed, before_stats, after_stats, note, calls, reasons}
+    """
+    from core.endings import change_summary, ending_stats, validate_polish
+
+    original = text or ""
+    mask_map = mask_map or []
+    words = list(custom_words or []) + [w for w, _t in mask_map]
+    sent = apply_mask(original, mask_map)
+    model = _make_model(api_key, POLISH_SYSTEM_PROMPT, temperature=0.4)
+
+    def attempt(reasons):
+        raw = clean_ai_text(_gemini_text(model, _polish_prompt(sent, limit_chars, reasons)))
+        restored = remove_mask(raw, mask_map)
+        v = validate_polish(
+            original,
+            restored,
+            limit_chars=limit_chars,
+            custom_words=words,
+            tolerance=POLISH_TOLERANCE,
+            fact_before=sent,
+            fact_after=raw,
+        )
+        return restored, v
+
+    calls = 1
+    out_text, v = attempt(None)
+    if not v["ok"]:
+        # 실패 사유에는 숫자·《비공개n》 등 전송본에 있던 토큰만 들어간다(원래 단어 아님).
+        retry_reasons = [r for r in v["reasons"]]
+        try:
+            calls = 2
+            out_text, v = attempt(retry_reasons)
+        except Exception:
+            pass
+    if v["ok"]:
+        return {
+            "text": out_text,
+            "changed": True,
+            "before_stats": v["before_stats"],
+            "after_stats": v["after_stats"],
+            "note": f"어미 자동 다양화 적용됨 ({change_summary(v)})",
+            "calls": calls,
+            "reasons": [],
+        }
+    return {
+        "text": original,
+        "changed": False,
+        "before_stats": ending_stats(original),
+        "after_stats": ending_stats(original),
+        "note": POLISH_SKIPPED_NOTE,
+        "calls": calls,
+        "reasons": list(v["reasons"]),
+    }
+
+
+def diversify_endings(text: str, api_key: str, **kwargs) -> dict:
+    """어미 다양화(= polish_natural, 상투어·번역투 완화를 같은 호출에서 함께 처리)."""
+    return polish_natural(text, api_key, **kwargs)
+
+
+def polish_natural_masked(
+    text: str, api_key: str, mask_map: list[tuple[str, str]], **kwargs
+) -> dict:
+    """마스킹 계약 래퍼: mask_map으로 가려 보내고 복원본으로 검증한다."""
+    return polish_natural(text, api_key, mask_map=mask_map, **kwargs)
+
+
+def auto_polish_text(
+    text: str,
+    api_key: str,
+    *,
+    limit_chars: int | None = None,
+    custom_words: list[str] | None = None,
+    mask_map: list[tuple[str, str]] | None = None,
+    enabled: bool = True,
+) -> dict:
+    """초안 생성 직후 자동 다듬기. 대상이 아니거나 꺼져 있으면 호출하지 않는다(calls=0).
+
+    예외를 올리지 않는다: API 오류는 원문 유지 + POLISH_ERROR_NOTE (오류 문구는 싣지 않음).
+    반환: {text, changed, note, calls}
+    """
+    from core.endings import needs_polish
+
+    if not enabled or not (api_key or "").strip() or not needs_polish(text):
+        return {"text": text, "changed": False, "note": "", "calls": 0}
+    try:
+        res = polish_natural(
+            text, api_key, limit_chars=limit_chars, custom_words=custom_words, mask_map=mask_map
+        )
+    except Exception:
+        return {"text": text, "changed": False, "note": POLISH_ERROR_NOTE, "calls": 1}
+    return {
+        "text": res["text"],
+        "changed": res["changed"],
+        "note": res["note"],
+        "calls": res["calls"],
+    }
