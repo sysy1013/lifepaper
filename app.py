@@ -26,8 +26,38 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
+import os
+import sys
+
 import streamlit as st
 import streamlit.components.v1 as components
+
+
+def _refresh_core_modules_on_cloud() -> None:
+    """Streamlit Cloud 재배포 직후 옛 core.* 모듈이 메모리에 남아 ImportError가 나는 문제를 막는다.
+
+    core 폴더의 최신 수정시각이 바뀌면(=새 배포) 로드된 core.* 모듈을 비워 새로 import하게 한다.
+    클라우드 경로(/mount/src)에서만 동작하므로 로컬·테스트의 monkeypatch에는 영향이 없다.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not here.replace("\\", "/").startswith("/mount/src"):
+        return
+    root = os.path.join(here, "core")
+    try:
+        sig = max(
+            os.path.getmtime(os.path.join(root, f))
+            for f in os.listdir(root)
+            if f.endswith(".py")
+        )
+    except OSError:
+        return
+    if getattr(sys, "_lifepaper_core_sig", None) != sig:
+        for name in [n for n in sys.modules if n == "core" or n.startswith("core.")]:
+            del sys.modules[name]
+        sys._lifepaper_core_sig = sig
+
+
+_refresh_core_modules_on_cloud()
 
 from core.formatting import (
     build_batch_workbook,
