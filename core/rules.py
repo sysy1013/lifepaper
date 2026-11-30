@@ -9,14 +9,30 @@ from collections import Counter
 RULES_BASIS_LABEL = "2026학년도 기재요령(교육부훈령 제555호) 기준"
 
 # NEIS 항목별 입력 제한 (공백 포함 글자 수 기준)
+# 2026학년도 기재요령 p.78/p.158 기준(추정 표시된 항목 제외) — 글자 수는 p.208 표(core/activities.py와 동일).
+# 2025 이전 값: 진로활동 700자, 행동특성 및 종합의견 500자 → 2026: 각각 500자, 300자.
 NEIS_LIMITS = {
     "세특 (과목별·개인별, 500자)": 500,
     "자율·자치활동 (500자)": 500,
     "동아리활동 (500자)": 500,
-    "진로활동 (700자)": 700,
-    "행동특성 및 종합의견 (500자)": 500,
+    "진로활동 (500자)": 500,
+    "행동특성 및 종합의견 (300자)": 300,
     "제한 없음": 0,
 }
+NEIS_LIMITS_NOTE = "2026학년도 기재요령 p.78/p.158 기준(추정 표시된 항목 제외)"
+
+# 예전 라벨(세션 상태·저장된 설정에 남아 있을 수 있음) → 현재 라벨
+NEIS_LABEL_ALIASES = {
+    "진로활동 (700자)": "진로활동 (500자)",
+    "행동특성 및 종합의견 (500자)": "행동특성 및 종합의견 (300자)",
+}
+
+
+def normalize_neis_item(label) -> str | None:
+    """현재 NEIS_LIMITS 라벨로 맞춘다. 옛 라벨은 새 라벨로, 알 수 없으면 None."""
+    if label in NEIS_LIMITS:
+        return label
+    return NEIS_LABEL_ALIASES.get(label)
 
 # 학생 간 유사도 경고 기준 (0~1)
 SIMILARITY_THRESHOLD = 0.55

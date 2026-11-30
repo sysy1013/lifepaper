@@ -52,8 +52,10 @@ def test_section_names_and_writers():
         ("자율활동", "autonomy"),
         ("자율·자치활동 (500자)", "autonomy"),
         ("동아리활동 (500자)", "club"),
-        ("진로활동 (700자)", "career"),
+        ("진로활동 (700자)", "career"),  # 옛 라벨도 찾는다
+        ("진로활동 (500자)", "career"),
         ("행동특성 및 종합의견", "behavior"),
+        ("행동특성 및 종합의견 (300자)", "behavior"),
     ],
 )
 def test_get_section_aliases(alias, key):

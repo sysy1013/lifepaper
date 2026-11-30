@@ -13,6 +13,8 @@
 - 학생 자기평가서 파일(.hwp/.hwpx/.txt) 단일/일괄 업로드, 캡처·사진 이미지 전사 입력
 - Gemini가 기재요령을 준수하는 세특 초안 생성 (일괄 생성 + ZIP/CSV 다운로드)
 - 피드백 반영 재생성, 품질 진단, 초안 간 유사도 검사
+- 작성 영역: 교과 세특 / 자율·자치활동 / 동아리활동 / 진로활동 / 행동특성 및 종합의견
+  (창체·행특은 core.activities 입력 폼·기재 금지 목록·생성 후 규칙 검사·AI 티 점검)
 """
 
 import hashlib
@@ -35,9 +37,26 @@ from core.formatting import (
     highlight_text,
     safe_csv_bytes,
 )
+from core.activities import (
+    CLUB_TYPE_SELF,
+    CLUB_TYPES,
+    SECTIONS as ACTIVITY_SECTIONS,
+    SELF_CLUB_LIMIT_CHARS,
+    ActivityNotAllowed,
+    check_draft as check_activity_draft,
+    default_style_examples,
+    effective_limit_chars,
+    forbidden_hints,
+    get_section as get_activity_section,
+    guide_lines as activity_guide_lines,
+)
+from core.aitell import ai_tell_report
+from core.textclean import normalize_spaces, strip_invisible
 from core.gemini import (
+    ACTIVITY_AI_NOTICE,
     MODEL_CHOICES,
     GeminiCreditError,
+    generate_activity_draft_masked,
     adjust_length_with_gemini,
     assess_quality_with_gemini,
     category_for_neis_item,
@@ -111,7 +130,9 @@ from core.report import (
 )
 from core.rules import (
     NEIS_LIMITS,
+    NEIS_LIMITS_NOTE,
     RULES_BASIS_LABEL,
+    normalize_neis_item,
     filter_ignored,
     find_shared_sentences,
     find_similar_pairs,
@@ -1748,15 +1769,22 @@ with st.sidebar:
     )
 
     # 항목 라벨이 바뀌면 세션에 남은 옛 라벨이 selectbox 옵션과 어긋나 오류가 난다.
-    if st.session_state.get("neis_item") not in NEIS_LIMITS:
-        st.session_state.pop("neis_item", None)
+    # 옛 라벨('진로활동 (700자)' 등)은 새 라벨로 옮기고, 알 수 없는 값만 지운다.
+    if "neis_item" in st.session_state:
+        _norm_item = normalize_neis_item(st.session_state.get("neis_item"))
+        if _norm_item is None:
+            st.session_state.pop("neis_item", None)
+        elif _norm_item != st.session_state["neis_item"]:
+            st.session_state["neis_item"] = _norm_item
     neis_item = st.selectbox(
         "생기부 항목 (NEIS 글자 수 제한)",
         list(NEIS_LIMITS.keys()),
         key="neis_item",
-        help="선택한 항목의 글자 수 제한을 기준으로 분량 초과 여부를 검사합니다.",
+        help="선택한 항목의 글자 수 제한을 기준으로 분량 초과 여부를 검사합니다. "
+        f"{NEIS_LIMITS_NOTE}. 초안 작성 화면의 '작성 영역' 선택과 연동됩니다.",
     )
     neis_limit = NEIS_LIMITS[neis_item]
+    st.caption(f"📏 글자 수 제한: {NEIS_LIMITS_NOTE}")
 
     use_bytes = st.radio(
         "분량 기준",
@@ -2038,6 +2066,401 @@ def load_files_safely(files) -> list[tuple[str, str]]:
     return out
 
 
+# ──────────────────────────────────────────────
+# 창의적 체험활동(자율·자치/동아리/진로)·행동특성 초안 (모드 2 '작성 영역')
+# 사이드바 'NEIS 항목'(neis_item)이 단일 기준이다. 본문 '작성 영역' 선택은 그 값을 바꾸고,
+# 매 실행 neis_item에서 다시 계산되므로 두 선택이 어긋나지 않는다.
+# ──────────────────────────────────────────────
+SETEUK_CHOICE = "교과 세특"
+ACT_SEC_CHOICES = (SETEUK_CHOICE,) + tuple(s.name for s in ACTIVITY_SECTIONS.values())
+ACT_SEC_CHOICE_KEY = "act_sec_choice"
+ACT_SEC_IMPORT_KEY = "act_sec_import_text"
+_MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]#<>|~])")
+
+
+def _md_escape(s: str) -> str:
+    """st.markdown에 넣을 동적 문구의 마크다운 기호를 이스케이프한다."""
+    return _MD_SPECIAL_RE.sub(r"\\\1", str(s or ""))
+
+
+def activity_section_key(item: str | None) -> str | None:
+    """사이드바 NEIS 항목 라벨 → core.activities 섹션 key. 세특·제한 없음은 None."""
+    try:
+        return get_activity_section(item or "").key
+    except KeyError:
+        return None
+
+
+def neis_item_for_section(sec_key: str | None, current: str | None) -> str:
+    """작성 영역 → 사이드바 NEIS 항목 라벨. 세특을 고르면 '제한 없음'은 그대로 둔다."""
+    if sec_key is None:
+        if current in NEIS_LIMITS and activity_section_key(current) is None:
+            return current
+        return next(k for k in NEIS_LIMITS if k.startswith("세특"))
+    return next(k for k in NEIS_LIMITS if activity_section_key(k) == sec_key)
+
+
+def _on_act_sec_choice() -> None:
+    """본문 '작성 영역' 선택 → 사이드바 NEIS 항목 동기화 (위젯 생성 전 콜백)."""
+    choice = st.session_state.get(ACT_SEC_CHOICE_KEY)
+    sec_key = None if choice == SETEUK_CHOICE else get_activity_section(choice).key
+    st.session_state["neis_item"] = neis_item_for_section(
+        sec_key, st.session_state.get("neis_item")
+    )
+
+
+def render_draft_section_chooser() -> str | None:
+    """모드 2 맨 위 '작성 영역' 선택. 반환: 창체·행특 섹션 key, 교과 세특이면 None."""
+    sec_key = activity_section_key(neis_item)
+    st.session_state[ACT_SEC_CHOICE_KEY] = (
+        SETEUK_CHOICE if sec_key is None else ACTIVITY_SECTIONS[sec_key].name
+    )
+    with st.container(key="lp_seg_act_sec"):
+        st.radio(
+            "작성 영역",
+            ACT_SEC_CHOICES,
+            horizontal=True,
+            key=ACT_SEC_CHOICE_KEY,
+            on_change=_on_act_sec_choice,
+            help="고르면 사이드바 'NEIS 항목'(글자 수 제한)도 같이 바뀝니다. "
+            f"{NEIS_LIMITS_NOTE}.",
+        )
+    return sec_key
+
+
+def render_forbidden_panel(sec_key: str, expanded: bool = False) -> None:
+    """'이 영역에서 쓰면 안 되는 것' 접힌 패널 (근거 쪽수 포함)."""
+    hints = forbidden_hints(sec_key)
+    with st.expander(f"🚫 이 영역에서 쓰면 안 되는 것 ({len(hints)}가지)", expanded=expanded):
+        st.caption(
+            "2026 기재요령 근거 쪽수를 함께 적었습니다. '추론'은 원문 직접 규정이 아니라 취지에서 "
+            "판단한 항목입니다. AI 생성 때 이 목록을 그대로 지시하고, 생성 후 규칙 검사로 한 번 더 거릅니다."
+        )
+        st.markdown("\n".join(f"- {_md_escape(h)}" for h in hints))
+
+
+def _act_insert_memo(target_key: str) -> None:
+    """가져온 활동 메모를 대상 입력란 아래에 덧붙인다 (on_click — 위젯 생성 전 실행)."""
+    memo = (st.session_state.get(ACT_SEC_IMPORT_KEY) or "").strip()
+    if not memo:
+        return
+    cur = (st.session_state.get(target_key) or "").strip()
+    st.session_state[target_key] = f"{cur}\n\n{memo}" if cur else memo
+
+
+def render_activity_import(target_key: str, target_label: str) -> None:
+    """파일·이미지에서 활동 메모를 읽어 '{target_label}' 칸에 넣는다 (AI 요약 없음)."""
+    with st.expander("📄 파일·이미지에서 활동 메모 가져오기 (선택)", expanded=False):
+        method = st.radio(
+            "자료 형식",
+            [EVAL_FILE_METHOD.split(" (")[0] + " (PDF·한글·워드·텍스트)", EVAL_IMAGE_METHOD],
+            horizontal=True,
+            key="act_sec_import_method",
+        )
+        text = ""
+        if method == EVAL_IMAGE_METHOD:
+            text = render_image_input(
+                api_key, prefix="act_sec_img_", what="활동 기록", run_label="칸에 넣기"
+            )
+        else:
+            f = st.file_uploader(
+                "활동 기록 파일", type=["pdf", "hwp", "hwpx", "docx", "txt"], key="act_sec_import_file"
+            )
+            if f is not None:
+                try:
+                    with st.spinner("파일에서 글자를 읽는 중…"):
+                        text = read_uploaded_cached(f)
+                except Exception as e:
+                    st.warning(f"⚠️ 파일에서 텍스트를 읽지 못했습니다: {safe_error(e)}")
+                if text.strip():
+                    st.text(text[:1500] + ("…" if len(text) > 1500 else ""))
+        st.session_state[ACT_SEC_IMPORT_KEY] = (text or "").strip()[:4000]
+        st.button(
+            f"⬇️ 읽은 내용을 '{target_label}' 칸에 넣기",
+            key="act_sec_import_insert",
+            disabled=not st.session_state[ACT_SEC_IMPORT_KEY],
+            use_container_width=True,
+            on_click=_act_insert_memo,
+            args=(target_key,),
+        )
+
+
+def _act_limit(sec, club_type: str) -> tuple[int, str]:
+    """(실제 글자 한도, 입력 불가 사유). 정규 외 학교스포츠클럽이면 (0, 사유)."""
+    try:
+        return effective_limit_chars(sec, {"club_type": club_type}), ""
+    except ActivityNotAllowed as e:
+        return 0, str(e)
+
+
+def render_activity_check(sec, draft: str, club_type: str) -> None:
+    """생성·편집된 초안 점검: 분량(글자·NEIS 바이트), 기재 금지(오류 리포트), 개조식 종결, AI 티."""
+    words = list(custom_words) + [w for w, _ in mask_map]
+    try:
+        chk = check_activity_draft(sec.key, draft, {"club_type": club_type}, words)
+    except ActivityNotAllowed as e:
+        st.error(f"🚫 {e}")
+        return
+    by_bytes = sidebar_uses_bytes()
+    c1, c2, c3 = st.columns(3)
+    c1.metric("글자 수 (공백 포함)", f"{chk['chars']:,} / {chk['limit_chars']:,}자")
+    c2.metric("NEIS 바이트", f"{chk['bytes']:,} / {chk['limit_bytes']:,}B")
+    c3.metric("개조식 아닌 종결", f"{len(chk['style_endings'])}곳")
+    over = chk["over_limit"] if by_bytes else chk["chars"] > chk["limit_chars"]
+    unit = "NEIS 바이트" if by_bytes else "글자 수"
+    if over:
+        st.error(f"🚨 {sec.name} 한도 초과({unit} 기준) — 아래 📏 분량 조절로 줄이세요.")
+    else:
+        st.success(f"✅ {sec.name} 한도 이내({unit} 기준)")
+    if chk["style_endings"]:
+        ex = ", ".join(f"「{i['word']}」" for i in chk["style_endings"][:5])
+        st.warning(
+            f"✍️ 개조식 종결 점검: 명사형(~함·~임)이 아닌 종결 {len(chk['style_endings'])}곳 — {ex}"
+        )
+    else:
+        st.caption("✅ 개조식 종결 점검: 모든 문장이 명사형으로 끝납니다.")
+    if chk["findings"]:
+        st.warning(
+            f"⚠️ 기재 금지 의심 표현 {len(chk['findings'])}건: "
+            + ", ".join(f"「{f['word']}」" for f in chk["findings"][:8])
+            + " — 아래 오류 리포트의 판정·근거를 보고 고쳐 주세요."
+        )
+    render_issue_report(draft, chk["findings"], [], None, set(), f"act_sec_{sec.key}")
+
+    rep = ai_tell_report(draft)
+    with st.expander(
+        f"🤖 AI 티 점검 (참고) — {rep['level']} · {rep['score']}점", expanded=False
+    ):
+        st.caption(
+            "점수가 높을수록 사람이 고쳐 쓰면 좋은 지점이 많다는 뜻입니다(0-100, AI 판별 결과 아님)."
+        )
+        if rep["findings"]:
+            for f in rep["findings"]:
+                st.markdown(
+                    f"- **{_md_escape(f['title'])}** ({f['count']}회): {_md_escape(f['detail'])}"
+                    f" → {_md_escape(f['hint'])}"
+                )
+        else:
+            st.caption("✅ 뚜렷한 상투 표현·어미 반복·길이 균일 같은 흔적을 찾지 못했습니다.")
+        st.caption(rep["notice"])
+
+
+def render_activity_draft(sec_key: str) -> None:
+    """창체·행특 작성 영역: 입력 폼 → 개인정보 게이트 → 생성 → 편집·점검·분량·재생성·다운로드."""
+    sec = ACTIVITY_SECTIONS[sec_key]
+    pfx = f"act_sec_in_{sec.key}_"
+    text_key = f"act_sec_draft_text_{sec.key}"
+    meta_key = f"act_sec_meta_{sec.key}"
+
+    render_step(1, f"{sec.name} 작성 정보 입력")
+    st.caption(
+        f"✏️ 작성 영역: **{sec.name}** · 입력 주체: {sec.writer} · NEIS 한도 "
+        f"{sec.limit_chars}자({sec.limit_bytes:,}B, {sec.limit_source}). "
+        "희망 진로/학과는 사이드바에서 입력합니다(참고용)."
+    )
+    render_forbidden_panel(sec.key)
+    with st.expander("📘 이 영역의 작성 원칙", expanded=False):
+        st.markdown("\n".join(f"- {_md_escape(g)}" for g in activity_guide_lines(sec.key)))
+
+    club_type = ""
+    if sec.key == "club":
+        club_type = st.selectbox(
+            "동아리 유형",
+            CLUB_TYPES,
+            key="act_sec_club_type",
+            help="자율동아리는 30자 소개만, 정규 외 학교스포츠클럽은 특기사항 입력 불가(p.78·84-85).",
+        )
+    limit, not_allowed = _act_limit(sec, club_type)
+    if not_allowed:
+        st.error(f"🚫 {not_allowed} 클럽명은 NEIS에 직접 입력하세요.")
+    elif club_type == CLUB_TYPE_SELF:
+        st.info(
+            f"ℹ️ 자율동아리는 동아리명 포함 {SELF_CLUB_LIMIT_CHARS}자 이내의 간단한 소개만 입력합니다"
+            "(기재요령 p.84). 초안도 이 분량으로 만듭니다."
+        )
+
+    fields = [f for f in sec.inputs if f.key != "club_type"]
+    main = next((f for f in fields if f.required), fields[0])
+    if not not_allowed:
+        render_activity_import(pfx + main.key, main.label)
+
+    inputs: dict[str, str] = {"club_type": club_type} if sec.key == "club" else {}
+    for f in fields:
+        inputs[f.key] = st.text_area(
+            f"{f.label}{' (필수)' if f.required else ' (선택)'}",
+            key=pfx + f.key,
+            help=f.help or None,
+            placeholder=f.help,
+            height=130 if f.required else 80,
+            disabled=bool(not_allowed),
+        )
+    missing = [f.label for f in fields if f.required and not (inputs.get(f.key) or "").strip()]
+
+    style_examples = default_style_examples(sec.key)
+    if style_examples:
+        st.caption(
+            f"🖋️ 합성 문체 예시 {len(style_examples)}개로 문장 리듬만 참고합니다(실제 학생 자료 아님, 내용 차용 없음)."
+        )
+
+    gate_texts = [v for k, v in inputs.items() if k != "club_type"] + [major] + style_examples
+    send_map, send_auto = masked_ctx(gate_texts)
+    ok = render_risk_gate(gate_texts, "act_sec_risk_ack", send_map)
+    gen = st.button(
+        f"✍️ {sec.name} 초안 생성",
+        key="act_sec_generate",
+        type="primary",
+        use_container_width=True,
+        disabled=not ok or bool(not_allowed),
+    )
+    render_action_status(
+        api_key,
+        gate_ok=ok,
+        need=f"필수 입력: {', '.join(missing)}" if missing and not not_allowed else "",
+    )
+
+    if gen:
+        if not api_key.strip():
+            st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
+        elif missing:
+            st.warning(f"⚠️ 필수 입력 항목을 채워 주세요: {', '.join(missing)}")
+        else:
+            try:
+                with st.spinner(f"{sec.name} 초안 생성 중… ({get_active_model()})"):
+                    res = generate_activity_draft_masked(
+                        sec.key,
+                        inputs,
+                        major,
+                        style_examples,
+                        api_key,
+                        send_map,
+                        custom_words=custom_words,
+                    )
+                note_ai_ok()
+            except ActivityNotAllowed as e:
+                st.error(f"🚫 {e}")
+            except Exception as e:
+                st.error(f"❌ 초안을 만들지 못했습니다: {safe_error(e)}")
+            else:
+                prev = st.session_state.get(text_key)
+                if prev:
+                    push_undo(text_key, prev)
+                st.session_state[text_key] = res["text"]
+                st.session_state[meta_key] = {
+                    "repaired": bool(res.get("repaired")),
+                    "gen_violations": list(res.get("violations") or []),
+                    "notice": res.get("notice") or ACTIVITY_AI_NOTICE,
+                    "auto": send_auto,
+                    "club_type": club_type,
+                    "inputs": dict(inputs),
+                }
+                st.session_state.pop(f"lenadj_res_act_sec_{sec.key}", None)
+                record_history(f"{sec.name} 초안", res["text"])
+
+    draft = st.session_state.get(text_key, "")
+    if not draft:
+        return
+    meta = st.session_state.get(meta_key) or {}
+    st.divider()
+    render_step(2, f"생성된 {sec.name} 초안")
+    st.info("🧑‍🏫 " + (meta.get("notice") or ACTIVITY_AI_NOTICE))
+    if meta.get("repaired"):
+        st.caption(
+            "🔧 1차 초안에서 기재 금지·분량·종결어미 문제가 발견되어 AI가 1회 자동 수정했습니다."
+        )
+    if meta.get("gen_violations"):
+        st.warning(
+            "⚠️ 자동 수정 후에도 남은 문제:\n"
+            + "\n".join(f"- {_md_escape(v)}" for v in meta["gen_violations"])
+        )
+    render_auto_mask_note(meta.get("auto") or [])
+
+    edit_key = f"act_sec_edit_{sec.key}"
+    edited = synced_text_area(
+        st, "초안 (직접 고쳐 쓸 수 있습니다 — 고친 내용으로 점검·다운로드)", edit_key, draft, height=240
+    )
+    if edited != draft:
+        if edited.strip():
+            st.session_state[text_key] = edited
+            st.session_state[f"{edit_key}__src"] = edited
+            draft = edited
+        else:
+            st.caption("빈 초안은 저장하지 않습니다(이전 내용 유지).")
+    render_undo_button(text_key, f"{sec.name} 초안", f"act_sec_undo_{sec.key}")
+    render_final_checklist(f"act_sec_{sec.key}")
+
+    render_activity_check(sec, draft, meta.get("club_type", club_type))
+
+    adj_map, adj_auto = masked_ctx([draft, major])
+    lim = _act_limit(sec, meta.get("club_type", club_type))[0] or sec.limit_chars
+    if lim >= 100:
+        render_length_adjuster(text_key, api_key, adj_map, lim, f"act_sec_{sec.key}")
+
+    render_export_notice()
+    st.download_button(
+        "📥 초안 TXT 다운로드",
+        data=normalize_spaces(strip_invisible(draft)).encode("utf-8"),
+        file_name=f"{sec.name}_초안.txt",
+        mime="text/plain",
+        key=f"act_sec_dl_{sec.key}",
+    )
+
+    render_step(3, "피드백 반영 다시 생성")
+    feedback = st.text_area(
+        "초안에서 고치고 싶은 점을 적어주세요.",
+        height=90,
+        placeholder="예) 역할 변화가 드러나게 / 행사명 나열을 줄이고 관찰 장면 중심으로",
+        key=f"act_sec_feedback_{sec.key}",
+    )
+    ctx_raw = meta.get("inputs") or {}
+    ctx_vals = [str(v) for k, v in ctx_raw.items() if k != "club_type" and str(v or "").strip()]
+    refine_texts = [draft, feedback, major] + ctx_vals
+    rmap, _ = masked_ctx(refine_texts)
+    rok = render_risk_gate(refine_texts, f"act_sec_risk_ack_refine_{sec.key}", rmap)
+    if st.button(
+        "🔁 피드백 반영하여 다시 쓰기",
+        key=f"act_sec_refine_{sec.key}",
+        use_container_width=True,
+        disabled=not rok,
+    ):
+        if not api_key.strip():
+            st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
+        elif not feedback.strip():
+            st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
+        else:
+            labels = {f.key: f.label for f in sec.inputs}
+            joined = "\n".join(
+                f"[{labels.get(k, k)}] {v}"
+                for k, v in ctx_raw.items()
+                if k != "club_type" and str(v or "").strip()
+            )
+            rules = "; ".join(forbidden_hints(sec.key))
+            fb = (
+                f"{feedback.strip()}\n\n(반드시 지킬 것: 명사형 종결(~함·~임), "
+                f"{lim}자 이내, 다음 기재 금지 사항은 쓰지 않음 — {rules})"
+            )
+            try:
+                with st.spinner(f"피드백 반영 재생성 중… ({get_active_model()})"):
+                    refined = refine_draft_with_gemini(
+                        apply_mask(draft, rmap),
+                        apply_mask(fb, rmap),
+                        int(lim * 0.9),
+                        api_key,
+                        context={"category": sec.category, "observations": apply_mask(joined, rmap)},
+                    )
+                note_ai_ok()
+                push_undo(text_key, draft)
+                st.session_state[text_key] = remove_mask(refined, rmap)
+                record_history(f"{sec.name} 초안(피드백 반영)", st.session_state[text_key])
+                st.rerun()
+            except Exception as e:
+                st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+    render_action_status(api_key, gate_ok=rok)
+    st.info(
+        "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드(사이드바 항목 동일)에 붙여넣으면 "
+        "Gemini 문맥 심사까지 한 번 더 확인할 수 있습니다."
+    )
+
+
 # ── 모드 선택 ──
 with st.container(key="lp_seg_mode"):
     mode = st.radio(
@@ -2060,6 +2483,10 @@ st.divider()
 # ══════════════════════════════════════════════
 if mode == "🔍 기재 금지 표현 검토":
     render_step(1, "생기부 텍스트 입력")
+    # 사이드바 항목이 창체·행특이면 그 영역의 기재 금지 목록을 참고로 보여 준다(분량 검사는 항목 제한).
+    _m1_sec = activity_section_key(neis_item)
+    if _m1_sec is not None:
+        render_forbidden_panel(_m1_sec)
 
     with st.container(key="lp_seg_input"):
         input_method = st.radio(
@@ -2873,6 +3300,11 @@ if mode == "🔍 기재 금지 표현 검토":
 # ══════════════════════════════════════════════
 # 사용 안내
 # ══════════════════════════════════════════════
+# 모드 2의 '작성 영역' 선택은 여기서 한 번만 그려진다. 창체·행특이면 전용 화면을,
+# 교과 세특이면(None) 아래 else의 기존 세특 흐름을 그대로 탄다.
+elif mode == "✍️ 세특 초안 작성" and (_act_sec := render_draft_section_chooser()) is not None:
+    render_activity_draft(_act_sec)
+
 elif mode == "📖 사용 안내":
     render_guide()
 
