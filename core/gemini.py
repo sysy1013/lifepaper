@@ -12,6 +12,7 @@ from core.masking import apply_mask, remove_mask
 from core.review import merge_findings, rule_findings_for_review, unmask_findings
 from core.rules import HINT_TO_CATEGORY, rule_based_filter
 from core.security import sanitize_exception
+from core.textclean import clean_ai_text, strip_invisible
 
 
 # google-genai SDK는 import에 수 초가 걸리므로(첫 화면 지연) 처음 호출할 때 불러온다.
@@ -182,12 +183,16 @@ _CREDIT_MESSAGE = (
 
 
 def _gemini_text(model, prompt: str, max_attempts: int = 3) -> str:
-    """generate_content를 재시도(지수 백오프)와 함께 호출하고 본문 텍스트를 반환한다."""
+    """generate_content를 재시도(지수 백오프)와 함께 호출하고 본문 텍스트를 반환한다.
+
+    모든 응답에서 보이지 않는 서식·제어 유니코드(제로폭·양방향 제어·태그 문자 등)를 지운다
+    (core.textclean.strip_invisible — 보이는 글자는 바꾸지 않아 JSON·전사 경로에도 안전).
+    """
     last_error: Exception | None = None
     for attempt in range(max_attempts):
         try:
             response = model.generate_content(prompt)
-            text = (response.text or "").strip()
+            text = strip_invisible(response.text or "").strip()
             if not text:
                 raise ValueError("Gemini가 빈 응답을 반환했습니다.")
             return text
@@ -202,7 +207,7 @@ def _gemini_text(model, prompt: str, max_attempts: int = 3) -> str:
                     for fallback_model in get_fallback_models():
                         try:
                             response = model.generate_content(prompt, model_name=fallback_model)
-                            text = (response.text or "").strip()
+                            text = strip_invisible(response.text or "").strip()
                             if text:
                                 return text
                         except Exception:
@@ -507,7 +512,7 @@ def rewrite_with_gemini(
         f"[검토에서 발견된 위반 표현과 대체 추천]\n{findings_lines}\n\n"
         "위 위반 표현을 모두 반영하여 수정된 전체 본문만 출력하라."
     )
-    result = _gemini_text(model, prompt)
+    result = clean_ai_text(_gemini_text(model, prompt))
 
     # 교사 판단 힌트(확인 필요)는 '남은 금지 표현'이 아니므로 재요청 대상에서 뺀다.
     remaining = rule_based_filter(result, [], include_hints=False)
@@ -519,7 +524,7 @@ def rewrite_with_gemini(
             f"[여전히 남아있는 금지 표현]\n{words}\n\n"
             "위 표현을 반드시 제거하거나 대체하여 수정된 전체 본문만 출력하라."
         )
-        result = _gemini_text(model, retry_prompt)
+        result = clean_ai_text(_gemini_text(model, retry_prompt))
 
     return result
 
@@ -738,7 +743,7 @@ def generate_draft_with_gemini(
         category,
         observations,
     )
-    return _gemini_text(model, prompt)
+    return clean_ai_text(_gemini_text(model, prompt))
 
 
 def refine_draft_with_gemini(
@@ -777,7 +782,7 @@ def refine_draft_with_gemini(
         "피드백과 무관한 부분은 최대한 유지하고, "
         "원자료에 없는 새로운 사실을 추가하지 않는다."
     )
-    return _gemini_text(model, "\n\n".join(parts))
+    return clean_ai_text(_gemini_text(model, "\n\n".join(parts)))
 
 
 # ──────────────────────────────────────────────
@@ -873,7 +878,7 @@ def adjust_length_with_gemini(text: str, target_len: int, api_key: str) -> str:
         f"[목표 분량]\n공백 포함 {target_len}자 (±5% 이내)\n\n"
         "조절된 본문만 출력하라."
     )
-    result = _gemini_text(model, prompt)
+    result = clean_ai_text(_gemini_text(model, prompt))
 
     if target_len and abs(len(result) - target_len) / target_len > 0.10:
         direction = "더 줄여라" if len(result) > target_len else "더 늘려라"
@@ -883,7 +888,7 @@ def adjust_length_with_gemini(text: str, target_len: int, api_key: str) -> str:
             f"현재 {len(result)}자이므로 {direction}.\n\n"
             "조절된 본문만 출력하라."
         )
-        result = _gemini_text(model, retry_prompt)
+        result = clean_ai_text(_gemini_text(model, retry_prompt))
     return result
 
 
@@ -1006,3 +1011,184 @@ def verify_transcription_with_gemini(
         for i in parsed
         if isinstance(i, dict) and (i.get("transcript") or i.get("image"))
     ]
+
+
+# ──────────────────────────────────────────────
+# 창의적 체험활동(자율·자치/동아리/진로) + 행동특성 및 종합의견 초안 생성
+# 근거·한도·금지 사항: core/activities.py (2026 기재요령(고등) 인쇄쪽 인용)
+# 마스킹 계약: generate_activity_draft는 이미 마스킹된 자료를 받는다(기존 초안 함수와 동일).
+#             마스킹·복원까지 하려면 generate_activity_draft_masked를 쓴다.
+# ──────────────────────────────────────────────
+ACTIVITY_SYSTEM_PROMPT_BASE = """너는 교육부 '학교생활기록부 기재요령'(2026학년도, 고등학교)을 숙지한 대한민국 고등학교 교사다.
+아래 [작성 항목]의 특기사항 초안을 교사가 직접 관찰한 기록처럼 작성한다.
+
+[공통 작성 원칙]
+1. 교사가 학생을 관찰하여 기록하는 시점으로 서술한다. 학생 이름·인칭 대명사는 쓰지 않는다.
+2. 문장은 개조식 명사형 어미('~함', '~임', '~보임', '~드러남' 등)로 끝맺는다.
+3. 제공된 입력 자료에 있는 사실만 쓴다. 자료에 없는 활동·수치·역할·기간·산출물·결과를 지어내지 않는다.
+   자료가 부족하면 분량을 채우려고 내용을 만들지 말고 짧게 쓴다.
+4. 《비공개n》 표시는 개인정보를 가린 자리다. 본문에 그대로 옮기지 말고 일반 표현으로 쓰거나 뺀다.
+5. 아래 [이 항목의 기재 금지 사항]에 해당하는 내용은 입력 자료에 있더라도 절대 쓰지 않는다.
+6. 요청된 목표 분량(공백 포함 글자 수)을 넘지 않는다.
+
+[출력 규칙]
+- 완성된 특기사항 본문만 출력한다. 제목, 인사말, 부가 설명, 마크다운 서식, 글머리표, 번호를 붙이지 않는다.
+"""
+
+ACTIVITY_AI_NOTICE = (
+    "AI 초안입니다. 2026 기재요령 p.19에 따라 그대로 입력할 수 없으며, 학생의 실제 수행과 다른 "
+    "허위·과장 여부와 기재요령 유의사항 준수 여부를 교사가 최종 확인해야 합니다."
+)
+
+
+def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
+    """항목별 시스템 프롬프트 (공통 원칙 + 항목 작성 원칙 + 금지 사항 + 자연스러운 문체 원칙)."""
+    from core.activities import (
+        CLUB_TYPE_SELF,
+        SELF_CLUB_LIMIT_CHARS,
+        effective_limit_chars,
+        forbidden_hints,
+        get_section,
+        guide_lines,
+    )
+    from core.aitell import NATURAL_STYLE_RULES
+
+    sec = get_section(section)
+    limit = effective_limit_chars(sec, inputs)
+    guide = "\n".join(f"- {g}" for g in guide_lines(sec))
+    forbidden = "\n".join(f"- {h}" for h in forbidden_hints(sec))
+    parts = [
+        ACTIVITY_SYSTEM_PROMPT_BASE,
+        f"[작성 항목]\n{sec.name} (입력 주체: {sec.writer}, NEIS 한도 {limit}자 = {limit * 3}Byte)",
+        f"[이 항목의 작성 원칙]\n{guide}",
+        f"[이 항목의 기재 금지 사항]\n{forbidden}",
+        NATURAL_STYLE_RULES,
+    ]
+    if limit == SELF_CLUB_LIMIT_CHARS:
+        parts.append(
+            f"[자율동아리 특칙]\n{CLUB_TYPE_SELF}는 동아리명을 포함해 {SELF_CLUB_LIMIT_CHARS}자 이내의 "
+            "간단한 동아리 소개 한 구절만 쓴다(예: 소외 계층을 위한 봉사동아리). 개인 활동 평가는 쓰지 않는다."
+        )
+    return "\n\n".join(parts)
+
+
+def build_activity_user_prompt(
+    section,
+    inputs: dict,
+    major: str = "",
+    style_examples: list[str] | None = None,
+    target_len: int | None = None,
+) -> str:
+    """항목별 사용자 프롬프트 (입력 자료 + 목표 분량 + 문체 참고 예시)."""
+    from core.activities import effective_limit_chars, get_section
+
+    sec = get_section(section)
+    limit = effective_limit_chars(sec, inputs)
+    target = target_len or int(limit * 0.9)
+    target = min(target, limit)
+    parts = [f"[작성 항목]\n{sec.name}"]
+    if (major or "").strip():
+        parts.append(f"[학생의 희망 진로/학과 (참고용, 억지로 엮지 않음)]\n{major.strip()}")
+    for f in sec.inputs:
+        value = str((inputs or {}).get(f.key) or "").strip()
+        if value:
+            parts.append(f"[{f.label}]\n{value}")
+    parts.append(f"[목표 분량]\n공백 포함 약 {target}자, {limit}자를 넘지 않음")
+    parts.extend(_style_example_parts(style_examples))
+    parts.append(f"위 입력 자료만 바탕으로 {sec.name} 특기사항 초안 본문만 출력하라.")
+    return "\n\n".join(parts)
+
+
+def generate_activity_draft(
+    section,
+    inputs: dict,
+    major: str,
+    style_examples: list[str] | None,
+    api_key: str,
+    target_len: int | None = None,
+    custom_words: list[str] | None = None,
+) -> dict:
+    """창체(자율·자치/동아리/진로)·행특 초안을 생성하고 규칙 검사 후 필요하면 1회 수정한다.
+
+    inputs: core.activities.SECTIONS[section].inputs의 key → 값(이미 마스킹된 문자열).
+    반환: {"text", "repaired", "violations"(남은 위반 설명 줄), "check"(check_draft 결과),
+           "ai_tell"(aitell 리포트), "notice"(교사 최종 확인 안내)}
+    예외: 입력 자료가 비면 ValueError, 정규 외 학교스포츠클럽이면 ActivityNotAllowed(ValueError).
+    """
+    from core.activities import check_draft, get_section, input_text_present, violation_lines
+    from core.aitell import ai_tell_report
+
+    sec = get_section(section)
+    if not input_text_present(sec, inputs):
+        raise ValueError("입력 자료가 비어 있습니다. 실제 활동 내용을 입력해야 초안을 만들 수 있습니다.")
+    system_prompt = build_activity_system_prompt(sec, inputs)  # 스포츠클럽이면 여기서 예외
+    user_prompt = build_activity_user_prompt(sec, inputs, major, style_examples, target_len)
+    model = _make_model(api_key, system_prompt, temperature=0.7)
+
+    text = clean_ai_text(_gemini_text(model, user_prompt))
+    check = check_draft(sec, text, inputs, custom_words)
+    problems = violation_lines(check)
+    repaired = False
+    if problems:
+        repair_prompt = (
+            f"{user_prompt}\n\n"
+            f"[1차 초안]\n{text}\n\n"
+            "[1차 초안의 문제]\n" + "\n".join(f"- {p}" for p in problems) + "\n\n"
+            "위 문제를 모두 고친 초안 본문만 출력하라. 금지 표현은 일반적인 표현으로 바꾸거나 빼고, "
+            "입력 자료에 없는 사실은 추가하지 않는다."
+        )
+        text = clean_ai_text(_gemini_text(model, repair_prompt))
+        check = check_draft(sec, text, inputs, custom_words)
+        problems = violation_lines(check)
+        repaired = True
+    return {
+        "text": text,
+        "repaired": repaired,
+        "violations": problems,
+        "check": check,
+        "ai_tell": ai_tell_report(text),
+        "notice": ACTIVITY_AI_NOTICE,
+    }
+
+
+def generate_activity_draft_masked(
+    section,
+    inputs: dict,
+    major: str,
+    style_examples: list[str] | None,
+    api_key: str,
+    mask_map: list[tuple[str, str]],
+    target_len: int | None = None,
+    custom_words: list[str] | None = None,
+) -> dict:
+    """입력·진로·문체 예시를 마스킹해 생성하고, 결과를 복원한 뒤 원문 기준으로 다시 검사한다.
+
+    복원하면 가렸던 단어(학교명 등)가 되살아날 수 있으므로 복원본을 mask 단어를 금칙어로 넣어
+    재검사하고 그 결과를 check/violations에 반영한다(추가 API 호출 없음).
+    """
+    from core.activities import check_draft, violation_lines
+    from core.aitell import ai_tell_report
+
+    mask_map = mask_map or []
+    masked_inputs = {
+        k: apply_mask(v, mask_map) if isinstance(v, str) else v for k, v in (inputs or {}).items()
+    }
+    result = generate_activity_draft(
+        section,
+        masked_inputs,
+        apply_mask(major or "", mask_map),
+        [apply_mask(x, mask_map) for x in (style_examples or [])],
+        api_key,
+        target_len=target_len,
+        custom_words=custom_words,
+    )
+    text = remove_mask(result["text"], mask_map)
+    words = list(custom_words or []) + [w for w, _t in mask_map]
+    check = check_draft(section, text, inputs, words)
+    result.update(
+        text=text,
+        check=check,
+        violations=violation_lines(check),
+        ai_tell=ai_tell_report(text),
+    )
+    return result

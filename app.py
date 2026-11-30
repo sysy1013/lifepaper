@@ -10,7 +10,7 @@
 
 [초안 작성 모드]
 - 희망 진로 + 과목명 + 수행평가 진행 내용 입력
-- 학생 자기평가서 파일(.hwp/.hwpx/.txt) 단일/일괄 업로드
+- 학생 자기평가서 파일(.hwp/.hwpx/.txt) 단일/일괄 업로드, 캡처·사진 이미지 전사 입력
 - Gemini가 기재요령을 준수하는 세특 초안 생성 (일괄 생성 + ZIP/CSV 다운로드)
 - 피드백 반영 재생성, 품질 진단, 초안 간 유사도 검사
 """
@@ -75,6 +75,13 @@ from core.parsing import (
     split_by_subject,
     unique_names,
 )
+from core.length import (
+    UNIT_BYTES,
+    UNIT_CHARS,
+    adjust_to_target,
+    summary_line,
+    unit_label,
+)
 from core.ocr import (
     ALLOWED_EXTENSIONS,
     UNCERTAIN_MARK,
@@ -84,7 +91,8 @@ from core.ocr import (
     validate_uploads,
 )
 from core.privacy import scan_identifying_risks
-from core.security import register_secret, safe_error
+from core.security import register_secret
+from core.security import safe_error as _safe_error
 from core.project import replace_in_entries
 from core.lazy import lazy_module
 from core.review import (
@@ -258,6 +266,76 @@ def clear_all_session() -> None:
             del st.session_state[k]
 
 
+# ──────────────────────────────────────────────
+# AI 키 상태 · 실행 버튼 옆 '왜 못 누르는지' 안내
+# ──────────────────────────────────────────────
+AI_KEY_ERROR_FLAG = "_ai_key_error"
+NO_KEY_MESSAGE = "서버에 Gemini API Key가 설정되지 않았습니다 (관리자 확인 필요)."
+_KEY_ERROR_RE = re.compile(
+    r"\b40[13]\b|UNAUTHENTICATED|PERMISSION_DENIED|API[_ ]?KEY|INVALID_ARGUMENT.*key",
+    re.IGNORECASE,
+)
+
+
+def _in_script_thread() -> bool:
+    """세션 상태를 만질 수 있는 스크립트 스레드인지(일괄 처리 작업 스레드는 False)."""
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+        return get_script_run_ctx(suppress_warning=True) is not None
+    except Exception:
+        return False
+
+
+def note_ai_error(err) -> None:
+    """예외(또는 가려진 오류 문구)가 키 인증 오류로 보이면 세션에 표시해 둔다."""
+    if err is None or not _in_script_thread():
+        return
+    if _KEY_ERROR_RE.search(str(err)):
+        st.session_state[AI_KEY_ERROR_FLAG] = True
+
+
+def note_ai_ok() -> None:
+    """AI 호출이 성공하면 키 오류 표시를 지운다."""
+    if _in_script_thread():
+        st.session_state.pop(AI_KEY_ERROR_FLAG, None)
+
+
+def safe_error(e: BaseException, with_type: bool = True, extra=()) -> str:
+    """core.security.safe_error + 키 인증 오류 감지(실행 버튼 옆 상태 안내용)."""
+    msg = _safe_error(e, with_type=with_type, extra=extra)
+    note_ai_error(msg)
+    return msg
+
+
+def ai_status_message(api_key: str) -> str:
+    """AI 실행 전 보여 줄 한 줄 키 상태. 문제가 없으면 빈 문자열."""
+    if not str(api_key or "").strip():
+        return "⚠️ AI 키 없음 — 관리자 확인 (AI 기능은 실행되지 않습니다)"
+    if st.session_state.get(AI_KEY_ERROR_FLAG):
+        return "⚠️ AI 키 오류 — 관리자 확인 (최근 AI 호출이 인증 오류로 실패했습니다)"
+    return ""
+
+
+GATE_BLOCK_REASON = "🔒 위험 신호 확인 체크 필요 — 위 '위험 신호를 확인했고 그대로 전송합니다'를 체크하세요"
+
+
+def render_action_status(
+    api_key: str, gate_ok: bool = True, container=None, need: str = ""
+) -> None:
+    """실행 버튼 바로 옆(아래)에 버튼이 막힌 이유·키 상태를 한 줄로 보여 준다."""
+    msgs = []
+    key_msg = ai_status_message(api_key)
+    if key_msg:
+        msgs.append(key_msg)
+    if not gate_ok:
+        msgs.append(GATE_BLOCK_REASON)
+    if need:
+        msgs.append(f"☝️ {need}")
+    if msgs:
+        (container if container is not None else st).caption(" · ".join(msgs))
+
+
 def render_replace_control(state_key: str, field: str, widget_key: str) -> None:
     """일괄 텍스트 치환 UI. state_key의 항목 목록 중 field 문자열을 치환한다."""
     entries = st.session_state.get(state_key)
@@ -330,6 +408,9 @@ def run_batch_review_pipeline(
         try:
             # '과목명: 내용'이 여러 개면 과목별로 나눠 검토하고 subject를 태깅한다.
             segments = split_by_subject(text)
+            if not str(api_key or "").strip():
+                # 키가 없으면 외부 호출 없이 규칙 기반 결과만 만든다.
+                raise RuntimeError(NO_KEY_MESSAGE)
             # review_text_masked가 내부에서 major까지 마스킹해 전송한다.
             if len(segments) > 1:
                 findings = review_text_masked_multi(
@@ -370,6 +451,7 @@ def run_batch_review_pipeline(
 # ──────────────────────────────────────────────
 def render_ai_failure_notice(message: str, names: list[str] | None = None) -> None:
     """AI 검토 실패 안내 (규칙 기반 결과만 표시 중). message는 safe_error로 가린 문구."""
+    note_ai_error(message)
     body = f"**⚠️ {AI_FAIL_TITLE}**"
     if names:
         body += "\n\n대상: " + ", ".join(names)
@@ -498,6 +580,9 @@ def render_final_checklist(key: str) -> None:
 # 이미지로 읽기 (학생부 캡처·사진·스캔 PDF → Gemini 전사)
 # ──────────────────────────────────────────────
 IMAGE_INPUT_METHOD = "이미지로 읽기 (캡처·사진·스캔)"
+# 모드2 자기평가서·수행평가 자료 입력 방식
+EVAL_FILE_METHOD = "파일 업로드 (한글·워드·PDF·텍스트·엑셀)"
+EVAL_IMAGE_METHOD = "이미지로 올리기 (캡처·사진·스캔)"
 
 IMAGE_CONSENT_NOTICE = (
     "**이미지 읽기 전 꼭 확인하세요.**\n\n"
@@ -539,55 +624,101 @@ def _image_parts(files) -> tuple[list[tuple[bytes, str]], list[tuple[str, bytes 
     return parts, previews
 
 
-def render_image_input(api_key: str) -> str:
-    """동의 → 업로드 → 글자 읽기 → 미리보기·전사본 편집 → (선택) 대조 검증. 전사본을 돌려준다."""
+# Streamlit 파일 업로더는 (설치·고정 버전 모두에서) 클립보드 붙여넣기를 지원하지 않는다
+# — 업로더 프런트엔드 번들에 paste 처리기가 없음. 그래서 캡처는 '저장 → 업로드'로 안내한다.
+CAPTURE_HINT = (
+    "💡 화면 캡처: **Win+Shift+S**로 영역을 캡처 → 알림을 눌러 **저장**(Windows 11은 "
+    "'사진 › 스크린샷' 폴더에 자동 저장) → 아래에 끌어다 놓거나 선택하세요. "
+    "이 업로더는 Ctrl+V 붙여넣기를 지원하지 않습니다."
+)
+
+
+def _image_sources(prefix: str, consent: bool, img_files) -> list:
+    """업로드 파일 + (켜져 있으면) 카메라 사진 1장."""
+    files = list(img_files or [])
+    if st.toggle(
+        "📷 휴대폰·웹캠으로 바로 찍기",
+        key=f"{prefix}image_camera_on",
+        disabled=not consent,
+        help="카메라 사진도 원본 그대로 전송되므로 이름 등을 가린 상태로 찍어 주세요.",
+    ):
+        shot = st.camera_input(
+            "문서를 화면에 가득 차게 찍어 주세요",
+            key=f"{prefix}image_camera",
+            disabled=not consent,
+        )
+        if shot is not None:
+            files.append(shot)
+    return files
+
+
+def render_image_input(
+    api_key: str,
+    prefix: str = "",
+    what: str = "학생부",
+    run_label: str = "🔍 검토 실행",
+) -> str:
+    """동의 → 업로드(또는 카메라) → 글자 읽기 → 미리보기·전사본 편집 → (선택) 대조 검증.
+
+    전사본(교사가 고친 텍스트)을 돌려준다. prefix로 위젯·결과 세션 키를 구분해
+    모드1(학생부, prefix "")과 모드2(자기평가서 "eval_", 수행평가 자료 "act_")가 같은
+    파이프라인을 공유한다. 전처리 캐시·결과는 세션에만 두며 '모두 지우기'로 지워진다.
+    """
+    k = lambda name: f"{prefix}{name}"  # noqa: E731
     st.warning(IMAGE_CONSENT_NOTICE)
     consent = st.checkbox(
         "위 내용을 확인했으며, 이름·학번·학교명 등을 검게 가린 이미지만 올리겠습니다.",
-        key="image_consent",
+        key=k("image_consent"),
     )
+    st.caption(CAPTURE_HINT)
     img_files = st.file_uploader(
-        "학생부 캡처·사진(png·jpg·webp) 또는 스캔 PDF — 최대 10개, 파일당 15MB, 합계 18MB",
+        f"{what} 캡처·사진(png·jpg·webp) 또는 스캔 PDF — 최대 10개, 파일당 15MB, 합계 18MB",
         type=list(ALLOWED_EXTENSIONS),
         accept_multiple_files=True,
-        key="image_files",
+        key=k("image_files"),
         disabled=not consent,
     )
+    sources = _image_sources(prefix, consent, img_files)
     if not consent:
         st.caption("☝️ 위 안내에 동의하면 파일을 올릴 수 있습니다.")
 
     if st.button(
         "🔎 글자 읽기",
-        key="btn_transcribe",
+        key=f"btn_{prefix}transcribe" if prefix else "btn_transcribe",
         use_container_width=True,
-        disabled=not (consent and img_files),
+        disabled=not (consent and sources),
     ):
         if not api_key.strip():
             st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
         else:
             try:
-                parts, previews = _image_parts(img_files)
+                parts, previews = _image_parts(sources)
                 with st.spinner(f"이미지에서 글자를 읽는 중… ({get_active_model()})"):
                     transcript = transcribe_images_with_gemini(parts, api_key)
-                # 전사본 text_area(key=image_transcript)보다 먼저 실행되므로 값 지정이 허용된다.
-                st.session_state["image_transcript"] = transcript
-                st.session_state["image_previews"] = previews
-                st.session_state.pop("image_verify", None)
-                record_history("이미지 글자 읽기", transcript)
+                note_ai_ok()
+                # 전사본 text_area(key=...image_transcript)보다 먼저 실행되므로 값 지정이 허용된다.
+                st.session_state[k("image_transcript")] = transcript
+                st.session_state[k("image_previews")] = previews
+                st.session_state.pop(k("image_verify"), None)
+                record_history(f"이미지 글자 읽기({what})", transcript)
             except GeminiCreditError as e:
                 st.error(f"❌ {safe_error(e, with_type=False)}")
             except ValueError as e:
                 st.error(f"❌ {safe_error(e, with_type=False)}")
             except Exception as e:
                 st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+    render_action_status(
+        api_key,
+        need="" if (consent and sources) else "동의 체크 후 이미지를 올리면 실행할 수 있습니다",
+    )
 
-    if "image_transcript" not in st.session_state:
+    if k("image_transcript") not in st.session_state:
         return ""
 
     col_img, col_txt = st.columns(2)
     with col_img:
         st.markdown("**원본 이미지**")
-        for name, data in st.session_state.get("image_previews", []):
+        for name, data in st.session_state.get(k("image_previews"), []):
             if data:
                 st.image(data, caption=name, width="stretch")
             else:
@@ -596,7 +727,7 @@ def render_image_input(api_key: str) -> str:
         st.markdown("**전사본 (이미지와 대조해 직접 고칠 수 있습니다)**")
         transcript = st.text_area(
             "전사본",
-            key="image_transcript",
+            key=k("image_transcript"),
             height=420,
             label_visibility="collapsed",
         )
@@ -605,31 +736,31 @@ def render_image_input(api_key: str) -> str:
     if n_unsure:
         st.warning(
             f"⚠️ 읽기 불확실한 글자 {UNCERTAIN_MARK} **{n_unsure}개**가 남아 있습니다. "
-            "이미지와 대조해 수정한 뒤 검토를 실행하세요."
+            f"이미지와 대조해 수정한 뒤 {run_label}을(를) 누르세요."
         )
     elif transcript.strip():
         st.caption(f"✅ 읽기 불확실 표시({UNCERTAIN_MARK}) 없음 — 그래도 원본과 한 번 대조해 주세요.")
     st.caption(
         "ℹ️ 전사본은 원문의 오탈자·띄어쓰기를 고치지 않고 그대로 옮기도록 요청합니다. "
-        "아래 🔍 검토 실행은 이 전사본을 그대로 검토합니다(개인정보 자동 마스킹 적용)."
+        f"아래 {run_label}은(는) 이 전사본을 그대로 씁니다(개인정보 자동 마스킹 적용)."
     )
 
     # 대조 검증: 이미지는 마스킹할 수 없어 그대로 가지만, 전사본 텍스트는 마스킹해 보낸다.
     verify_map, _ = masked_ctx([transcript, major])
     verify_ok = (
-        render_risk_gate([transcript], "risk_ack_verify", verify_map)
+        render_risk_gate([transcript], f"risk_ack_{prefix}verify", verify_map)
         if transcript.strip()
         else True
     )
     if st.button(
         "🧐 대조 검증 (선택 — 이미지와 전사본 차이 찾기)",
-        key="btn_verify_transcript",
-        disabled=not (consent and img_files and transcript.strip() and verify_ok),
+        key=f"btn_{prefix}verify_transcript" if prefix else "btn_verify_transcript",
+        disabled=not (consent and sources and transcript.strip() and verify_ok),
     ):
         try:
-            parts, _ = _image_parts(img_files)
+            parts, _ = _image_parts(sources)
             with st.spinner(f"이미지와 전사본을 대조하는 중… ({get_active_model()})"):
-                st.session_state["image_verify"] = verify_transcription_with_gemini(
+                st.session_state[k("image_verify")] = verify_transcription_with_gemini(
                     parts, transcript, api_key, verify_map
                 )
         except GeminiCreditError as e:
@@ -638,8 +769,13 @@ def render_image_input(api_key: str) -> str:
             st.error(f"❌ {safe_error(e, with_type=False)}")
         except Exception as e:
             st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+    render_action_status(
+        api_key,
+        gate_ok=verify_ok,
+        need="" if (consent and sources) else "대조 검증은 원본 이미지가 올라가 있어야 합니다",
+    )
 
-    diffs = st.session_state.get("image_verify")
+    diffs = st.session_state.get(k("image_verify"))
     if diffs is not None:
         if diffs:
             st.warning(f"이미지와 다른 곳 **{len(diffs)}건** — 전사본을 직접 고쳐 주세요.")
@@ -811,6 +947,7 @@ def render_quality_block(
                     )
                 except Exception as e:
                     st.error(f"❌ 품질 진단 실패: {safe_error(e)}")
+    render_action_status(api_key, gate_ok=gate_ok)
     q = st.session_state.get(state_key)
     if q:
         render_quality_result(q)
@@ -858,6 +995,7 @@ def render_proofread_block(
                     st.rerun()
                 except Exception as e:
                     st.error(f"❌ 오탈자 검사 실패: {safe_error(e)}")
+    render_action_status(api_key, gate_ok=send_ok)
 
     items = st.session_state.get(state_key)
     if items is None:
@@ -881,11 +1019,9 @@ def render_proofread_block(
         corrected = text
         for it in found:
             corrected = corrected.replace(it["wrong"], it["correct"])
-        st.text_area(
-            "교정 반영본 (복사해서 사용하세요)",
-            value=corrected,
-            height=200,
-            key=f"ta_{state_key}",
+        # 다시 검사하면 새 교정본이 보이도록 동기화(고친 내용은 그대로 적용된다).
+        corrected = synced_text_area(
+            st, "교정 반영본 (복사해서 사용하세요)", f"ta_{state_key}", corrected, height=200
         )
         if apply_to_key:
             if st.button(
@@ -908,6 +1044,42 @@ def render_proofread_block(
 # ──────────────────────────────────────────────
 # Gemini 분량 조절 실행 UI (줄이기/늘리기)
 # ──────────────────────────────────────────────
+def sidebar_uses_bytes() -> bool:
+    """사이드바 '분량 기준'이 NEIS 바이트인지 (모든 분량 판정·조절이 이 값을 따른다)."""
+    return str(st.session_state.get("len_unit", "")).startswith("NEIS 바이트")
+
+
+def _length_adjust_fn(api_key: str, mask_map: list[tuple[str, str]]):
+    """adjust_to_target용: 실제 본문을 받아 마스킹 → Gemini 조절 → 복원한 본문을 돌려준다."""
+
+    def fn(text: str, char_target: int) -> str:
+        adjusted = adjust_length_with_gemini(apply_mask(text, mask_map), char_target, api_key)
+        return remove_mask(adjusted, mask_map)
+
+    return fn
+
+
+def _synced_number_input(container, label: str, key: str, default: int, **kw) -> int:
+    """기본값(사이드바 기준)이 바뀌면 입력값도 새 기본값으로 맞추고, 아니면 교사가 고친 값을 유지한다."""
+    base_key = f"{key}__base"
+    if key not in st.session_state or st.session_state.get(base_key) != default:
+        st.session_state[key] = default
+        st.session_state[base_key] = default
+    return int(container.number_input(label, key=key, **kw))
+
+
+def synced_text_area(container, label: str, key: str, source: str, **kw) -> str:
+    """원본(source)이 바뀌면 위젯 값을 새 원본으로 맞추고, 교사가 고친 값은 유지한다.
+
+    key가 있는 text_area는 value 인자가 바뀌어도 처음 값을 계속 보여 주기 때문에 쓴다.
+    """
+    src_key = f"{key}__src"
+    if key not in st.session_state or st.session_state.get(src_key) != source:
+        st.session_state[key] = source
+        st.session_state[src_key] = source
+    return container.text_area(label, key=key, **kw)
+
+
 def render_length_adjuster(
     state_key: str,
     api_key: str,
@@ -916,43 +1088,47 @@ def render_length_adjuster(
     widget_key: str,
     clear_keys: tuple[str, ...] = (),
 ) -> None:
-    """세션 상태 state_key에 저장된 본문의 분량을 글자 수 또는 바이트 기준으로 조절한다."""
+    """세션 상태 state_key 본문의 분량을 사이드바 '분량 기준'(글자/NEIS 바이트)에 맞춰 조절한다.
+
+    목표 기본값 = default_len(항목 제한 글자 수, 바이트 기준이면 ×3). 결과는 실제 글자 수·바이트를
+    재어 확인하고(core.length.adjust_to_target), 넘치면 재시도 후 문장 경계에서 다듬는다.
+    """
     text = st.session_state.get(state_key, "")
     if not text:
         return
     cur_chars = len(text)
     cur_bytes = neis_bytes(text)
+    by_bytes = sidebar_uses_bytes()
+    unit = UNIT_BYTES if by_bytes else UNIT_CHARS
 
     st.markdown("**📏 분량 조절 (줄이기/늘리기)**")
-    unit = st.radio(
-        "조절 기준",
-        ["글자 수 (공백 포함)", "바이트 (NEIS · 한글 3B)"],
-        horizontal=True,
-        key=f"unit_{widget_key}",
-    )
-    by_bytes = unit.startswith("바이트")
-
     c1, c2 = st.columns([2, 1], vertical_alignment="bottom")
+    base = int(default_len or 0)
     if by_bytes:
-        target = c1.number_input(
-            "목표 바이트",
-            min_value=300,
-            max_value=9000,
-            value=min(max((default_len or cur_chars) * 3, 300), 9000),
-            step=30,
-            key=f"len_b_{widget_key}",
+        default = min(max(base * 3 if base else cur_bytes, 300), 9000)
+        target = _synced_number_input(
+            c1, "목표 바이트 (이 값을 넘지 않게)", f"len_b_{widget_key}", default,
+            min_value=300, max_value=9000, step=30,
         )
     else:
-        target = c1.number_input(
-            "목표 글자 수 (공백 포함)",
-            min_value=100,
-            max_value=3000,
-            value=min(max(default_len or cur_chars, 100), 3000),
-            step=10,
-            key=f"len_{widget_key}",
+        default = min(max(base or cur_chars, 100), 3000)
+        target = _synced_number_input(
+            c1, "목표 글자 수 (공백 포함, 이 값을 넘지 않게)", f"len_{widget_key}", default,
+            min_value=100, max_value=3000, step=10,
         )
+    basis = "NEIS 바이트(한글 3B)" if by_bytes else "글자 수(공백 포함)"
+    base_txt = (
+        f"항목 제한 {base:,}자" + (f" = {base * 3:,}B" if by_bytes else "")
+        if base
+        else "현재 분량"
+    )
+    st.caption(
+        f"기준: 사이드바 **분량 기준 = {basis}** · 기본 목표 = {base_txt}. "
+        "기준을 바꾸려면 사이드바에서 고르세요."
+    )
 
     gate_ok = render_risk_gate([text], f"risk_ack_len_{widget_key}", mask_map)
+    result_key = f"lenadj_res_{widget_key}"
     if c2.button(
         "✂️ 분량 맞추기",
         key=f"adj_{widget_key}",
@@ -962,35 +1138,43 @@ def render_length_adjuster(
         if not api_key.strip():
             st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
         else:
-            if by_bytes:
-                # Gemini는 바이트를 직접 세지 못하므로 현재 본문의 글자당 바이트 비율로 환산
-                char_target = max(
-                    int(round(int(target) * cur_chars / max(cur_bytes, 1))), 50
-                )
-            else:
-                char_target = int(target)
             with st.spinner(f"분량 조절 중… ({get_active_model()})"):
                 try:
-                    adjusted = adjust_length_with_gemini(
-                        apply_mask(text, mask_map), char_target, api_key
+                    res = adjust_to_target(
+                        text, int(target), unit, _length_adjust_fn(api_key, mask_map)
                     )
-                    push_undo(state_key, text)
-                    st.session_state[state_key] = remove_mask(adjusted, mask_map)
-                    for k in clear_keys:
-                        st.session_state.pop(k, None)
+                    note_ai_ok()
+                    if res["text"] != text:
+                        push_undo(state_key, text)
+                        st.session_state[state_key] = res["text"]
+                        for k in clear_keys:
+                            st.session_state.pop(k, None)
+                    st.session_state[result_key] = {
+                        "line": summary_line(int(target), res),
+                        "ok": res["ok"],
+                        "text": res["text"],
+                    }
+                    record_history(f"분량 맞추기: {summary_line(int(target), res)}", "")
                     st.rerun()
                 except Exception as e:
                     st.error(f"❌ 분량 조절 실패: {safe_error(e)}")
+    render_action_status(api_key, gate_ok=gate_ok)
+
+    last = st.session_state.get(result_key)
+    if last and last.get("text") == text:
+        (st.success if last["ok"] else st.warning)(f"📏 {last['line']}")
 
     if by_bytes:
         st.caption(
-            f"현재 **{cur_bytes:,} byte** ({cur_chars:,}자) → 목표 {int(target):,} byte. "
-            "조절하면 본문이 새 버전으로 교체됩니다 (사실 추가 없이 줄이기/풀어쓰기)."
+            f"현재 **{cur_bytes:,} byte** ({cur_chars:,}자) → 목표 {int(target):,} byte 이하. "
+            "결과 바이트를 실제로 재어 넘치면 다시 맞추고, 그래도 넘치면 뒷문장을 덜어냅니다 "
+            "(사실 추가 없음 · ↩️ 되돌리기 가능)."
         )
     else:
         st.caption(
-            f"현재 **{cur_chars:,}자** ({cur_bytes:,} byte) → 목표 {int(target):,}자. "
-            "조절하면 본문이 새 버전으로 교체됩니다 (사실 추가 없이 줄이기/풀어쓰기)."
+            f"현재 **{cur_chars:,}자** ({cur_bytes:,} byte) → 목표 {int(target):,}자 이하. "
+            "결과 글자 수를 실제로 재어 넘치면 다시 맞추고, 그래도 넘치면 뒷문장을 덜어냅니다 "
+            "(사실 추가 없음 · ↩️ 되돌리기 가능)."
         )
 
 
@@ -1015,6 +1199,28 @@ def over_limit_entries(
     return over
 
 
+def bulk_fit_target(limit: int, use_bytes: bool, char_target: int | None = None) -> int:
+    """일괄 맞추기 목표(상한). 글자 목표가 제한보다 크면 제한을 넘지 않게 제한을 쓴다."""
+    chars = int(char_target) if char_target else int(limit)
+    if limit:
+        chars = min(chars, int(limit))
+    return chars * 3 if use_bytes else chars
+
+
+def restore_bulk_fit(state_key: str, field: str, prev_key: str) -> None:
+    """일괄 맞추기 되돌리기 on_click: 맞추기 직전 본문으로 되돌린다."""
+    prev = st.session_state.pop(prev_key, None) or {}
+    for b in st.session_state.get(state_key) or []:
+        if b.get("name") in prev:
+            old = prev[b["name"]]
+            if old is None:
+                b.pop(field, None)
+            else:
+                b[field] = old
+            b.pop("length_note", None)
+    record_history("되돌리기: 분량 일괄 맞추기", "")
+
+
 def render_bulk_length_fit(
     entries: list[dict],
     source,
@@ -1028,21 +1234,48 @@ def render_bulk_length_fit(
     send_ok: bool = True,
     send_map: list[tuple[str, str]] | None = None,
 ) -> None:
-    """분량 초과 학생의 본문을 병렬로 목표 분량에 맞춘다 (결과는 field 키에 저장).
+    """분량 초과 학생의 본문을 병렬로 목표 분량(상한)에 맞춘다 (결과는 field 키에 저장).
 
-    char_target이 주어지면 그 글자 수를, 없으면 NEIS 제한(바이트 기준일 때는
-    단일 학생 분량 조절과 동일하게 글자당 바이트 비율로 환산한 값)을 목표로 한다.
+    목표 = bulk_fit_target(사이드바 항목 제한, 사이드바 분량 기준, 글자 목표). 단일 분량 조절과 같은
+    core.length.adjust_to_target으로 결과를 실제로 재어 확인·재시도·로컬 다듬기를 한다.
     send_ok는 호출 측 공통 개인정보 게이트 결과, send_map은 그 게이트가 점검한 마스킹 맵
     (주어지면 그대로 써서 점검한 텍스트와 실제 전송 텍스트를 일치시킨다).
+    entries는 st.session_state[widget_key]에 저장된 목록이어야 되돌리기가 동작한다.
     """
     box = container if container is not None else st
     over = over_limit_entries(entries, source, limit, use_bytes)
-    if not box.button(
+    unit = UNIT_BYTES if use_bytes else UNIT_CHARS
+    target = bulk_fit_target(limit, use_bytes, char_target) if limit else 0
+    res_key = f"lenfit_res_{widget_key}"
+    prev_key = f"lenfit_prev_{widget_key}"
+    clicked = box.button(
         f"📏 분량 초과 학생 일괄 맞추기 ({len(over)}명)",
         key=f"lenfit_{widget_key}",
         use_container_width=True,
         disabled=not (over and send_ok),
-    ):
+    )
+    if not limit:
+        box.caption("사이드바 항목이 '제한 없음'이라 맞출 기준이 없습니다.")
+    elif not over:
+        box.caption(f"✅ 목표 {target:,}{unit_label(unit)} 초과 학생 없음")
+    else:
+        render_action_status(api_key, gate_ok=send_ok, container=box)
+    last = st.session_state.get(res_key)
+    if last:
+        msg = f"📏 목표 {last['target']:,}{unit_label(last['unit'])}: {last['done']}/{last['total']}명 맞춤"
+        if last["not_ok"]:
+            box.warning(msg + " · ⚠️ 목표 미달/확인 필요: " + ", ".join(last["not_ok"]))
+        else:
+            box.success(msg + " ✓")
+    if st.session_state.get(prev_key):
+        box.button(
+            "↩️ 일괄 맞추기 되돌리기",
+            key=f"lenfit_undo_{widget_key}",
+            on_click=restore_bulk_fit,
+            args=(widget_key, field, prev_key),
+            use_container_width=True,
+        )
+    if not clicked:
         return
     if not api_key.strip():
         st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
@@ -1053,35 +1286,41 @@ def render_bulk_length_fit(
     else:
         fit_map, fit_auto = masked_ctx([source(b) for b in over])
         render_auto_mask_note(fit_auto)
+    fit_fn = _length_adjust_fn(api_key, fit_map)
 
-    def _target_for(text: str) -> int:
-        if char_target:
-            return int(char_target)
-        if use_bytes:
-            # Gemini는 바이트를 직접 세지 못하므로 글자당 바이트 비율로 환산
-            return max(
-                int(round(limit * 3 * len(text) / max(neis_bytes(text), 1))), 50
-            )
-        return int(limit)
-
-    def _fit_job(idx: int) -> tuple[str, str]:
-        text = source(over[idx])
+    def _fit_job(idx: int) -> tuple[dict | None, str]:
         try:
-            adjusted = adjust_length_with_gemini(
-                apply_mask(text, fit_map), _target_for(text), api_key
-            )
-            return remove_mask(adjusted, fit_map), ""
+            return adjust_to_target(source(over[idx]), target, unit, fit_fn), ""
         except Exception as e:
-            return "", safe_error(e)
+            return None, safe_error(e)
 
     outs = run_parallel(len(over), _fit_job, "분량 맞추는 중…")
+    prev: dict = {}
     done = 0
-    for b, (adjusted, err) in zip(over, outs):
+    not_ok: list[str] = []
+    for b, (res, err) in zip(over, outs):
         b["length_error"] = err
-        if adjusted:
-            b[field] = adjusted
-            done += 1
-    record_history(f"분량 초과 일괄 맞추기 {done}/{len(over)}명", "")
+        if err:
+            note_ai_error(err)
+        if res is None:
+            not_ok.append(b.get("name", "?"))
+            continue
+        prev[b.get("name")] = b.get(field)
+        b[field] = res["text"]
+        b["length_note"] = summary_line(target, res)
+        done += 1
+        if not res["ok"]:
+            not_ok.append(b.get("name", "?"))
+    if prev:
+        st.session_state[prev_key] = prev
+    st.session_state[res_key] = {
+        "target": target,
+        "unit": unit,
+        "done": done,
+        "total": len(over),
+        "not_ok": not_ok,
+    }
+    record_history(f"분량 초과 일괄 맞추기 {done}/{len(over)}명 (목표 {target:,}{unit_label(unit)})", "")
     st.rerun()
 
 
@@ -1253,6 +1492,7 @@ def render_mask_suggestions(texts: list[str], mask_words_raw: str, key: str) -> 
     st.info("🕵️ 개인정보로 보이는 표현 발견: " + ", ".join(suggestions))
     st.button(
         "🔒 마스킹 목록에 추가",
+        help="사이드바 '개인정보 마스킹 단어' 목록에 더합니다(마스킹은 사이드바 한 곳에서 관리).",
         key=f"masksug_{key}",
         on_click=_apply_mask_suggestions,
         args=(suggestions,),
@@ -1311,10 +1551,10 @@ def render_guide() -> None:
             st.markdown("### ✍️ 초안 워크플로")
             st.markdown(
                 "1️⃣ 과목명 · 수행평가 활동 내용 입력\n\n"
-                "2️⃣ 자기평가서 업로드 — 파일 여러 개, 또는 엑셀 양식 1개 (없어도 진행 가능)\n\n"
+                "2️⃣ 자기평가서 — 파일 여러 개, 엑셀 양식 1개, 또는 **캡처·사진 이미지**(1명분) (없어도 진행 가능)\n\n"
                 "3️⃣ (선택) 예시 세특 문체 참고 · **⚖️ 2버전 생성 후 비교** 토글\n\n"
                 "4️⃣ **✍️ 초안 생성**\n\n"
-                "5️⃣ 다듬기 — 피드백 반영 재생성 · 분량 조절 · 품질 진단 · 오탈자 검사"
+                "5️⃣ 다듬기 — 피드백 반영 재생성 · 분량 맞추기(사이드바 분량 기준, 결과를 실측해 상한 보장) · 품질 진단 · 오탈자 검사"
             )
 
     # ── (b) 파일 형식 안내 ──
@@ -1523,7 +1763,8 @@ with st.sidebar:
         ["글자 수 (공백 포함)", "NEIS 바이트 (한글 3B)"],
         horizontal=True,
         key="len_unit",
-        help="NEIS 바이트 기준은 글자 수 제한을 자→바이트(×3)로 환산해 초과 여부를 판정합니다.",
+        help="NEIS 바이트 기준은 글자 수 제한을 자→바이트(×3)로 환산해 초과 여부를 판정합니다. "
+        "화면의 분량 표시·✂️ 분량 맞추기·📏 일괄 맞추기가 모두 이 기준과 위 항목 제한을 따릅니다.",
     ).startswith("NEIS 바이트")
 
     render_side_label("검사 설정")
@@ -1962,11 +2203,16 @@ if mode == "🔍 기재 금지 표현 검토":
         use_container_width=True,
         disabled=not send_ok,
     )
+    render_action_status(
+        api_key,
+        gate_ok=send_ok,
+        need="" if (input_text.strip() or review_files) else "검토할 텍스트를 입력하거나 파일을 올리세요",
+    )
+    if not api_key.strip():
+        st.caption("ℹ️ 키가 없어도 🔍 검토 실행으로 규칙 기반 검사(금지 패턴·문체·오류 리포트)는 할 수 있습니다.")
 
     if run:
-        if not api_key.strip():
-            st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
-            st.stop()
+        # 키가 없으면 외부 호출 없이 규칙 기반 결과만 만든다(이전에는 아무 결과 없이 멈췄다).
 
         if roster_mixed:
             st.error("❌ 명렬표는 단독으로 업로드해 주세요. 명렬표만 남기고 다시 실행해 주세요.")
@@ -2045,6 +2291,8 @@ if mode == "🔍 기재 금지 표현 검토":
                 )
             with st.spinner(f"규칙 기반 필터링 + Gemini 문맥 심사 중… ({get_active_model()})"):
                 try:
+                    if not api_key.strip():
+                        raise RuntimeError(NO_KEY_MESSAGE)
                     if len(segments) > 1:
                         findings = review_text_masked_multi(
                             segments, major, api_key, custom_words, single_map
@@ -2059,6 +2307,7 @@ if mode == "🔍 기재 금지 표현 검토":
                         "segments": segments,
                         "ai_ok": True,
                     }
+                    note_ai_ok()
                     record_history(f"검토: {len(findings)}건 검출", input_text)
                 except Exception as e:
                     # AI 실패(키·크레딧·할당량·네트워크·JSON) → 규칙 기반 결과만 표시한다.
@@ -2146,23 +2395,27 @@ if mode == "🔍 기재 금지 표현 검토":
                 use_container_width=True,
                 disabled=not rewrite_ok,
             ):
-                with st.spinner(f"수정본 생성 중… ({get_active_model()})"):
-                    try:
-                        revised = rewrite_with_gemini(
-                            apply_mask(review["text"], rev_map),
-                            mask_findings(findings, rev_map),
-                            apply_mask(major, rev_map),
-                            api_key,
-                        )
-                        prev_revised = st.session_state.get("revised_text")
-                        if prev_revised:
-                            push_undo("revised_text", prev_revised)
-                        st.session_state["revised_text"] = remove_mask(
-                            revised, rev_map
-                        )
-                        record_history("수정본", st.session_state["revised_text"])
-                    except Exception as e:
-                        st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+                if not api_key.strip():
+                    st.warning("⚠️ 서버에 Gemini API Key가 설정되지 않아 실행할 수 없습니다.")
+                else:
+                    with st.spinner(f"수정본 생성 중… ({get_active_model()})"):
+                        try:
+                            revised = rewrite_with_gemini(
+                                apply_mask(review["text"], rev_map),
+                                mask_findings(findings, rev_map),
+                                apply_mask(major, rev_map),
+                                api_key,
+                            )
+                            prev_revised = st.session_state.get("revised_text")
+                            if prev_revised:
+                                push_undo("revised_text", prev_revised)
+                            st.session_state["revised_text"] = remove_mask(
+                                revised, rev_map
+                            )
+                            record_history("수정본", st.session_state["revised_text"])
+                        except Exception as e:
+                            st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+            render_action_status(api_key, gate_ok=rewrite_ok)
 
             revised = st.session_state.get("revised_text", "")
             if revised:
@@ -2233,6 +2486,7 @@ if mode == "🔍 기재 금지 표현 검토":
                             st.rerun()
                         except Exception as e:
                             st.error(f"❌ 재검토 실패: {safe_error(e)}")
+                render_action_status(api_key, gate_ok=recheck_ok)
 
         st.divider()
         render_quality_block(
@@ -2255,7 +2509,12 @@ if mode == "🔍 기재 금지 표현 검토":
         failed = [b for b in batch_review if b["error"]]
         ok = [b for b in batch_review if not b["error"]]
         if failed:
-            st.error("❌ 검토 실패: " + ", ".join(b["name"] for b in failed))
+            reasons = list(dict.fromkeys(b["error"] for b in failed if b.get("error")))
+            st.error(
+                "❌ 검토 실패: "
+                + ", ".join(b["name"] for b in failed)
+                + (" — " + " / ".join(reasons[:3]) if reasons else "")
+            )
         ai_failed = [b for b in ok if not b.get("ai_ok", True)]
         if ai_failed:
             # 같은 원인(키·크레딧)이면 메시지가 같으므로 중복을 줄여 보여 준다.
@@ -2295,6 +2554,7 @@ if mode == "🔍 기재 금지 표현 검토":
         eff_limit = neis_limit * 3 if use_bytes else neis_limit
         unit = "byte" if use_bytes else "자"
         summary_rows = []
+        any_revised = any(b.get("revised") for b in ok)
         for b in ok:
             b_findings = filter_ignored(b["findings"], ignored_now)
             n_violation = sum(
@@ -2302,7 +2562,9 @@ if mode == "🔍 기재 금지 표현 검토":
             )
             n_caution = len(b_findings) - n_violation
             top_words = ", ".join(f["word"] for f in b_findings[:3])
-            count = neis_bytes(b["text"]) if use_bytes else len(b["text"])
+            # 분량은 내보내기·일괄 맞추기와 같은 본문(수정본 우선)으로 잰다.
+            measured = b.get("revised") or b["text"]
+            count = neis_bytes(measured) if use_bytes else len(measured)
             row = {
                 "학생(파일명)": b["name"],
                 count_label: count,
@@ -2317,6 +2579,8 @@ if mode == "🔍 기재 금지 표현 검토":
                 "주의": n_caution,
                 "주요 검출 표현": top_words,
             }
+            if any_revised:
+                row["분량 본문"] = "수정본" if b.get("revised") else "원문"
             if has_own_major:
                 row["진로"] = entry_major(b)
             if ai_failed:
@@ -2380,6 +2644,7 @@ if mode == "🔍 기재 금지 표현 검토":
         )
         targets = [b for b in ok if filter_ignored(b["findings"], ignored_now)]
         bpost_ok = render_risk_gate(bpost_texts, "risk_ack_bpost", bpost_map)
+        render_action_status(api_key, gate_ok=bpost_ok)
         col_rev, col_q, col_p, col_len = st.columns(4)
 
         # 내보내기와 동일한 기준(수정본 우선, 없으면 원문)으로 분량 초과를 판정한다.
@@ -2428,7 +2693,7 @@ if mode == "🔍 기재 금지 표현 검토":
         if col_q.button(
             f"🏅 전체 품질 진단 ({len(ok)}명)",
             use_container_width=True,
-            disabled=not bpost_ok,
+            disabled=not (ok and bpost_ok),
         ):
             def _quality_job(idx: int) -> tuple[dict | None, str]:
                 b = ok[idx]
@@ -2455,7 +2720,7 @@ if mode == "🔍 기재 금지 표현 검토":
         if col_p.button(
             f"🔤 전체 오탈자 검사 ({len(ok)}명)",
             use_container_width=True,
-            disabled=not bpost_ok,
+            disabled=not (ok and bpost_ok),
         ):
             def _proofread_job(idx: int) -> tuple[list | None, str]:
                 b = ok[idx]
@@ -2565,12 +2830,17 @@ if mode == "🔍 기재 금지 표현 검토":
                     st.warning(w)
 
                 if b.get("revised"):
-                    st.text_area(
+                    # key가 있는 text_area는 value가 바뀌어도 옛 값을 보여 주므로(일괄 맞추기·치환
+                    # 결과가 안 보이던 문제) 원본이 바뀌면 위젯 값을 맞추고, 교사가 고친 값은 저장한다.
+                    b["revised"] = synced_text_area(
+                        st,
                         "✏️ 수정본",
-                        value=b["revised"],
+                        f"batch_revised_{b['name']}",
+                        b["revised"],
                         height=180,
-                        key=f"batch_revised_{b['name']}",
                     )
+                    if b.get("length_note"):
+                        st.caption(f"📏 분량 맞추기: {b['length_note']}")
                     recheck = rule_based_filter(b["revised"], custom_words, include_hints=False)
                     if recheck:
                         st.warning(
@@ -2648,13 +2918,26 @@ else:
             "학생이 낸 수행평가 결과물(PDF·한글·워드 등)을 올리면, 학생이 무엇을 했는지 "
             "요약해 드립니다. 요약을 아래 '수행평가 활동 내용' 칸에 바로 넣을 수 있습니다."
         )
-        activity_file = st.file_uploader(
-            "수행평가 자료 파일",
-            type=["pdf", "hwp", "hwpx", "docx", "txt"],
-            key="activity_file",
+        act_method = st.radio(
+            "자료 형식",
+            [EVAL_FILE_METHOD.split(" (")[0] + " (PDF·한글·워드·텍스트)", EVAL_IMAGE_METHOD],
+            horizontal=True,
+            key="activity_input_method",
         )
-        # 전송 전 점검을 위해 파일을 먼저 읽는다(세션 캐시 — rerun마다 다시 해석하지 않음).
+        activity_file = None
         activity_raw, activity_err = "", ""
+        if act_method == EVAL_IMAGE_METHOD:
+            # 결과물 캡처·사진도 같은 이미지 파이프라인(동의·전사본 편집·대조 검증)으로 읽는다.
+            activity_raw = render_image_input(
+                api_key, prefix="act_", what="수행평가 자료", run_label="요약 만들기"
+            )
+        else:
+            activity_file = st.file_uploader(
+                "수행평가 자료 파일",
+                type=["pdf", "hwp", "hwpx", "docx", "txt"],
+                key="activity_file",
+            )
+        # 전송 전 점검을 위해 파일을 먼저 읽는다(세션 캐시 — rerun마다 다시 해석하지 않음).
         if activity_file is not None:
             try:
                 # 스캔 PDF는 서버 안에서 글자 인식(OCR)을 하므로 시간이 걸린다.
@@ -2671,7 +2954,7 @@ else:
         if st.button(
             "요약 만들기",
             key="activity_summarize",
-            disabled=activity_file is None or not act_ok,
+            disabled=(activity_file is None and not activity_raw.strip()) or not act_ok,
             use_container_width=True,
         ):
             if not api_key.strip():
@@ -2680,8 +2963,14 @@ else:
                 if activity_err:
                     st.warning(
                         f"⚠️ 파일에서 읽을 수 있는 텍스트를 찾지 못했습니다: {activity_err} "
-                        "(스캔한 이미지 PDF는 텍스트가 없어 요약할 수 없습니다. "
-                        "내용을 아래 칸에 직접 붙여넣어 주세요.)"
+                        "(스캔한 이미지 PDF라면 위 '자료 형식'에서 "
+                        f"**{EVAL_IMAGE_METHOD}**를 고르거나, 내용을 아래 칸에 직접 붙여넣어 주세요.)"
+                    )
+                elif not activity_raw.strip():
+                    # 예전에는 읽은 글자가 없으면 아무 안내 없이 끝났다(버튼이 '안 되는' 것처럼 보임).
+                    st.warning(
+                        "⚠️ 요약할 텍스트가 없습니다. 파일 내용이 비어 있거나 글자를 읽지 못했습니다 — "
+                        f"이미지라면 **{EVAL_IMAGE_METHOD}**를 고르세요."
                     )
                 if activity_raw and len(activity_raw.strip()) < 30:
                     ocr_note = (
@@ -2707,8 +2996,16 @@ else:
                             summary, act_map
                         )
                         st.session_state["activity_summary_auto"] = act_auto
+                        note_ai_ok()
                     except Exception as e:
                         st.error(f"❌ 요약을 만들지 못했습니다: {safe_error(e)}")
+        render_action_status(
+            api_key,
+            gate_ok=act_ok,
+            need=""
+            if (activity_file is not None or activity_raw.strip())
+            else "자료 파일을 올리거나 이미지 글자 읽기를 먼저 하세요",
+        )
 
         if st.session_state.get("activity_summary"):
             render_auto_mask_note(st.session_state.get("activity_summary_auto") or [])
@@ -2746,27 +3043,47 @@ else:
         key="observations_text",
     )
 
-    eval_files = st.file_uploader(
-        "학생 자기평가서 업로드 (선택, .hwp / .hwpx / .txt / .docx / .pdf / 엑셀 일괄 .xlsx·.csv — 여러 개 선택 가능)",
-        type=["hwp", "hwpx", "txt", "docx", "pdf", "xlsx", "csv"],
-        key="eval_files",
-        accept_multiple_files=True,
-        help="1개 업로드 시 단일 초안, 2개 이상 업로드 시 학생별 일괄 생성됩니다. "
-        "엑셀·CSV 자기평가서를 1개 올리면 표의 학생 전체가 일괄 생성됩니다. "
-        "파일명에 학번·이름을 넣어두면 결과 구분이 쉽습니다.",
-    )
-    st.download_button(
-        "📄 자기평가서 엑셀 양식 다운로드",
-        data=build_eval_template(),
-        file_name="자기평가서_양식.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        key="eval_template_dl",
-    )
-    st.caption(
-        "엑셀 양식 구조: **1열은 이름**, 나머지 열은 자기평가 문항입니다 "
-        "(열 이름은 자유롭게 정할 수 있습니다). 이 파일 1개만 올리면 표 안의 "
-        "학생 전체 초안이 한 번에 생성됩니다."
-    )
+    with st.container(key="lp_seg_eval_input"):
+        eval_method = st.radio(
+            "자기평가서 입력 방식",
+            [EVAL_FILE_METHOD, EVAL_IMAGE_METHOD],
+            horizontal=True,
+            key="eval_input_method",
+        )
+    eval_image_text = ""
+    if eval_method == EVAL_IMAGE_METHOD:
+        # 모드1 이미지 파이프라인 재사용(동의·가림 안내·전사본 편집·대조 검증). 단일 초안용.
+        st.caption(
+            "🖼️ 자기평가서 1명분을 캡처·사진·스캔으로 올리면 글자를 읽어 편집 가능한 텍스트로 "
+            "바꾼 뒤, 그 전사본으로 초안을 씁니다(여러 학생 일괄은 파일 업로드를 쓰세요)."
+        )
+        eval_image_text = render_image_input(
+            api_key, prefix="eval_", what="자기평가서", run_label="✍️ 초안 생성"
+        )
+        eval_files = []
+    else:
+        eval_files = st.file_uploader(
+            "학생 자기평가서 업로드 (선택, .hwp / .hwpx / .txt / .docx / .pdf / 엑셀 일괄 .xlsx·.csv — 여러 개 선택 가능)",
+            type=["hwp", "hwpx", "txt", "docx", "pdf", "xlsx", "csv"],
+            key="eval_files",
+            accept_multiple_files=True,
+            help="1개 업로드 시 단일 초안, 2개 이상 업로드 시 학생별 일괄 생성됩니다. "
+            "엑셀·CSV 자기평가서를 1개 올리면 표의 학생 전체가 일괄 생성됩니다. "
+            "파일명에 학번·이름을 넣어두면 결과 구분이 쉽습니다. "
+            "캡처 이미지라면 위에서 '이미지로 올리기'를 고르세요.",
+        )
+        st.download_button(
+            "📄 자기평가서 엑셀 양식 다운로드",
+            data=build_eval_template(),
+            file_name="자기평가서_양식.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="eval_template_dl",
+        )
+        st.caption(
+            "엑셀 양식 구조: **1열은 이름**, 나머지 열은 자기평가 문항입니다 "
+            "(열 이름은 자유롭게 정할 수 있습니다). 이 파일 1개만 올리면 표 안의 "
+            "학생 전체 초안이 한 번에 생성됩니다."
+        )
 
     style_files = st.file_uploader(
         "예시 세특 업로드 (선택, 문체 참고용 — 잘 쓴 세특 1~2개)",
@@ -2868,6 +3185,10 @@ else:
             st.error(f"❌ 파일에서 텍스트를 추출하지 못했습니다: {safe_error(e)}")
     elif len(eval_files) > 1:
         st.info(f"📚 자기평가서 **{len(eval_files)}개** 업로드됨 — 학생별 일괄 생성 모드")
+    elif eval_image_text.strip():
+        # 이미지 전사본(교사가 고친 텍스트)을 단일 자기평가서 텍스트 경로로 넘긴다.
+        single_eval_text = eval_image_text
+        st.success(f"✅ 이미지 전사본을 자기평가서로 사용합니다 ({len(single_eval_text):,}자)")
 
     # 개인정보 마스킹 자동 제안 (단일 자기평가서 기반)
     if single_eval_text.strip():
@@ -2880,8 +3201,13 @@ else:
         max_value=1500,
         value=min(max(default_len, 200), 1500),
         step=50,
-        help="사이드바에서 선택한 NEIS 항목의 제한이 기본값으로 반영됩니다.",
+        help="사이드바에서 선택한 NEIS 항목의 제한이 기본값으로 반영됩니다. "
+        "이 값은 '생성할 때' 목표이며, 분량 초과 판정·분량 맞추기 상한은 사이드바 항목 제한·분량 기준을 따릅니다.",
     )
+    if neis_limit and target_len > neis_limit:
+        st.caption(
+            f"⚠️ 목표 {target_len:,}자가 항목 제한 {neis_limit:,}자보다 큽니다 — 생성 후 분량 초과로 표시될 수 있습니다."
+        )
 
     dual_draft = st.toggle(
         "⚖️ 2버전 생성 후 비교 선택 (API 호출 2배)",
@@ -2923,6 +3249,7 @@ else:
         use_container_width=True,
         disabled=not draft_ok,
     )
+    render_action_status(api_key, gate_ok=draft_ok)
 
     if gen:
         if not api_key.strip():
@@ -2936,6 +3263,7 @@ else:
         if (
             not performance_text.strip()
             and not eval_files
+            and not single_eval_text.strip()
             and not observations_text.strip()
         ):
             st.warning(
@@ -3117,8 +3445,9 @@ else:
             (col_a, "버전 A", variants[0], "select_a"),
             (col_b, "버전 B", variants[1], "select_b"),
         ):
-            col.text_area(label, value=v, height=280, key=f"variant_{sel_key}")
-            col.caption(f"{len(v):,}자")
+            # 다시 생성하면 새 버전이 보이도록 동기화하고, 고친 내용을 그대로 선택한다.
+            v = synced_text_area(col, label, f"variant_{sel_key}", v, height=280)
+            col.caption(f"{len(v):,}자 · {neis_bytes(v):,}B")
             if col.button("✅ 이 버전 선택", key=sel_key, use_container_width=True):
                 st.session_state["draft_text"] = v
                 record_history("초안(버전 선택)", v)
@@ -3142,7 +3471,8 @@ else:
             "draft_text",
             api_key,
             draft_map,
-            target_len,
+            # 목표 분량이 항목 제한보다 크면 NEIS 상한을 넘지 않게 제한을 기본값으로 쓴다.
+            min(target_len, neis_limit) if neis_limit else target_len,
             "draft",
             clear_keys=("quality_draft", "proofread_draft"),
         )
@@ -3214,6 +3544,7 @@ else:
                         st.rerun()
                     except Exception as e:
                         st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
+        render_action_status(api_key, gate_ok=refine_ok)
 
         st.divider()
         render_quality_block(
@@ -3248,9 +3579,14 @@ else:
         ok = [b for b in batch if not b["error"]]
         failed = [b for b in batch if b["error"]]
         if failed:
+            # 실패 이유(키·크레딧·네트워크 등)를 함께 보여 준다(예전엔 이름만 떠서 원인을 알 수 없었다).
+            reasons = list(dict.fromkeys(b["error"] for b in failed if b.get("error")))
+            for r in reasons:
+                note_ai_error(r)
             st.error(
                 f"❌ {len(failed)}건 생성 실패: "
                 + ", ".join(b["name"] for b in failed)
+                + (" — " + " / ".join(reasons[:3]) if reasons else "")
             )
 
         def entry_major(b: dict) -> str:
@@ -3269,6 +3605,7 @@ else:
         dpost_map, dpost_auto = masked_ctx(dpost_texts)
         render_auto_mask_note(dpost_auto)
         dpost_ok = render_risk_gate(dpost_texts, "risk_ack_dpost", dpost_map)
+        render_action_status(api_key, gate_ok=dpost_ok)
         col_q, col_p, col_len = st.columns(3)
 
         render_bulk_length_fit(
@@ -3288,7 +3625,7 @@ else:
         if col_q.button(
             f"🏅 전체 품질 진단 ({len(ok)}명)",
             use_container_width=True,
-            disabled=not dpost_ok,
+            disabled=not (ok and dpost_ok),
         ):
             def _dq_job(idx: int) -> tuple[dict | None, str]:
                 b = ok[idx]
@@ -3315,7 +3652,7 @@ else:
         if col_p.button(
             f"🔤 전체 오탈자 검사 ({len(ok)}명)",
             use_container_width=True,
-            disabled=not dpost_ok,
+            disabled=not (ok and dpost_ok),
         ):
             def _dp_job(idx: int) -> tuple[list | None, str]:
                 b = ok[idx]
@@ -3358,14 +3695,21 @@ else:
 
         st.subheader("📄 학생별 초안")
         for b in ok:
-            over = len(b["draft"]) > neis_limit if neis_limit else False
-            label = f"📄 {b['name']} — {len(b['draft']):,}자" + (" 🚨 분량 초과" if over else "")
+            # 분량 초과는 사이드바 분량 기준(글자/NEIS 바이트)을 따른다.
+            over = bool(over_limit_entries([b], lambda x: x["draft"], neis_limit, use_bytes))
+            size_txt = (
+                f"{neis_bytes(b['draft']):,}B" if use_bytes else f"{len(b['draft']):,}자"
+            )
+            label = f"📄 {b['name']} — {size_txt}" + (" 🚨 분량 초과" if over else "")
             with st.expander(label):
                 if has_own_major:
                     st.caption(f"🎯 희망 진로: {entry_major(b)}")
-                st.text_area(
-                    "초안", value=b["draft"], height=200, key=f"batch_{b['name']}"
+                # 일괄 맞추기·치환 결과가 바로 보이고, 고친 내용은 내보내기에 반영된다.
+                b["draft"] = synced_text_area(
+                    st, "초안", f"batch_{b['name']}", b["draft"], height=200
                 )
+                if b.get("length_note"):
+                    st.caption(f"📏 분량 맞추기: {b['length_note']}")
                 findings = rule_based_filter(b["draft"], custom_words, include_hints=False)
                 if findings:
                     st.warning(
@@ -3413,7 +3757,15 @@ else:
 
             # CSV(엑셀용) 다운로드
             batch_df = pd.DataFrame(
-                [{"학생(파일명)": b["name"], "세특 초안": b["draft"], "글자 수": len(b["draft"])} for b in ok]
+                [
+                    {
+                        "학생(파일명)": b["name"],
+                        "세특 초안": b["draft"],
+                        "글자 수": len(b["draft"]),
+                        "NEIS 바이트": neis_bytes(b["draft"]),
+                    }
+                    for b in ok
+                ]
             )
             st.download_button(
                 "📥 전체 초안 CSV 다운로드 (엑셀용)",
