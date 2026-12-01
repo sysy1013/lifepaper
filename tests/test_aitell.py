@@ -106,3 +106,15 @@ def test_natural_style_rules_mentions_stock_phrases_and_limits():
     assert "첫째" in NATURAL_STYLE_RULES
     assert "입력 자료에 있는 것만" in NATURAL_STYLE_RULES
     assert len(STOCK_PHRASES) >= 15
+
+
+def test_filler_adverbs_are_flagged_but_plain_words_are_not():
+    from core.aitell import ai_tell_report
+
+    bad = "표로 일목요연하게 정리함. 자료를 체계적으로 점검함."
+    titles = " ".join(f["title"] for f in ai_tell_report(bad)["findings"])
+    assert "일목요연" in titles and "체계적" in titles
+
+    ok = "표로 직무별 요건을 정리함. 비교 기준을 세워 점검함."
+    titles_ok = " ".join(f["title"] for f in ai_tell_report(ok)["findings"])
+    assert "일목요연" not in titles_ok and "체계적" not in titles_ok
