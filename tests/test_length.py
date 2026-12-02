@@ -151,3 +151,22 @@ def test_summary_line():
     assert summary_line(1500, res) == "목표 1,500B → 결과 1,488B ✓"
     res2 = {"unit": UNIT_CHARS, "final": 300, "ok": False, "note": "짧음"}
     assert "⚠️" in summary_line(500, res2) and "짧음" in summary_line(500, res2)
+
+
+def test_adjust_length_uses_no_thinking_and_single_call_without_retry(monkeypatch):
+    from core import gemini
+
+    seen = {"thinking": None, "calls": 0}
+
+    def fake_make_model(api_key, system_prompt, **kw):
+        seen["thinking"] = kw.get("thinking", True)
+        return object()
+
+    def fake_text(model, prompt):
+        seen["calls"] += 1
+        return "아주 짧음."  # 목표와 크게 달라도 retry=False면 추가 호출이 없어야 한다
+
+    monkeypatch.setattr(gemini, "_make_model", fake_make_model)
+    monkeypatch.setattr(gemini, "_gemini_text", fake_text)
+    out = gemini.adjust_length_with_gemini("원문이 꽤 길게 적혀 있는 문장입니다.", 200, "k", retry=False)
+    assert out and seen["thinking"] is False and seen["calls"] == 1

@@ -83,7 +83,7 @@ def _ack_all(at):
 def test_single_adjust_bytes_never_exceeds_limit(make_app, monkeypatch):
     calls = []
 
-    def fake_adjust(text, target, api_key):
+    def fake_adjust(text, target, api_key, **kw):
         calls.append(target)
         return text  # 전혀 못 줄이는 AI
 
@@ -155,7 +155,7 @@ def test_single_adjust_error_is_shown(make_app, monkeypatch):
 def test_batch_review_bulk_fit_updates_table_and_textarea(make_app, monkeypatch):
     monkeypatch.setattr(gemini, "analyze_with_gemini", lambda *a, **k: [])
     monkeypatch.setattr(
-        gemini, "adjust_length_with_gemini", lambda text, target, key: text[: target]
+        gemini, "adjust_length_with_gemini", lambda text, target, key, **kw: text[: target]
     )
     at = make_app()
 

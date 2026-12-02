@@ -876,9 +876,15 @@ ADJUST_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기�
 """ + HUMANIZE_RULES + "\n"
 
 
-def adjust_length_with_gemini(text: str, target_len: int, api_key: str) -> str:
-    """본문을 목표 글자 수(공백 포함)에 맞게 조절한다. 크게 벗어나면 1회 재조정."""
-    model = _make_model(api_key, ADJUST_SYSTEM_PROMPT, temperature=0.3)
+def adjust_length_with_gemini(
+    text: str, target_len: int, api_key: str, *, retry: bool = True
+) -> str:
+    """본문을 목표 글자 수(공백 포함)에 맞게 조절한다. retry면 크게 벗어날 때 1회 재조정.
+
+    글을 줄이고 늘리는 단순 편집이라 사고(thinking)를 끈다(켜면 호출당 수십 초 걸림).
+    core.length.adjust_to_target이 결과를 직접 재어 재시도하므로 그쪽에서는 retry=False로 부른다.
+    """
+    model = _make_model(api_key, ADJUST_SYSTEM_PROMPT, temperature=0.3, thinking=False)
     prompt = (
         f"[원문 — 공백 포함 {len(text)}자]\n{text}\n\n"
         f"[목표 분량]\n공백 포함 {target_len}자 (±5% 이내)\n\n"
@@ -886,7 +892,7 @@ def adjust_length_with_gemini(text: str, target_len: int, api_key: str) -> str:
     )
     result = clean_ai_text(_gemini_text(model, prompt))
 
-    if target_len and abs(len(result) - target_len) / target_len > 0.10:
+    if retry and target_len and abs(len(result) - target_len) / target_len > 0.10:
         direction = "더 줄여라" if len(result) > target_len else "더 늘려라"
         retry_prompt = (
             f"[원문 — 공백 포함 {len(result)}자]\n{result}\n\n"

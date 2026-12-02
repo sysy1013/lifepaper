@@ -1106,7 +1106,9 @@ def _length_adjust_fn(api_key: str, mask_map: list[tuple[str, str]]):
     """adjust_to_target용: 실제 본문을 받아 마스킹 → Gemini 조절 → 복원한 본문을 돌려준다."""
 
     def fn(text: str, char_target: int) -> str:
-        adjusted = adjust_length_with_gemini(apply_mask(text, mask_map), char_target, api_key)
+        adjusted = adjust_length_with_gemini(
+            apply_mask(text, mask_map), char_target, api_key, retry=False
+        )
         return remove_mask(adjusted, mask_map)
 
     return fn
