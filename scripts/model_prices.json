@@ -1,0 +1,57 @@
+{
+ "_comment": "USD per 1M tokens, Gemini API paid tier, standard (non-batch, non-cached) text input / text output. Thinking tokens are billed as output. If a model has tiered pricing by prompt size, use the <=200k-token tier (all eval prompts are far below 200k). Leave null if not listed; compare_models.py refuses to compute cost for null entries. Executor: fill from the official page, record fetched_at (YYYY-MM-DD) and put any caveat in notes.",
+ "source_url": "https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing 301-redirects here)",
+ "fetched_at": "2026-12-02",
+ "models": {
+  "gemini-3-flash-preview": {
+   "input_per_mtok_usd": 0.5,
+   "output_per_mtok_usd": 3.0,
+   "notes": "text; listed as legacy"
+  },
+  "gemini-3.1-pro-preview": {
+   "input_per_mtok_usd": 2.0,
+   "output_per_mtok_usd": 12.0,
+   "notes": ""
+  },
+  "gemini-3.1-flash-lite-preview": {
+   "input_per_mtok_usd": null,
+   "output_per_mtok_usd": null,
+   "notes": "not listed on pricing page (first 100k chars read)"
+  },
+  "gemini-3.1-flash-lite": {
+   "input_per_mtok_usd": 0.25,
+   "output_per_mtok_usd": 1.5,
+   "notes": "text"
+  },
+  "gemini-3.5-flash": {
+   "input_per_mtok_usd": null,
+   "output_per_mtok_usd": null,
+   "notes": "not listed on pricing page (first 100k chars read)"
+  },
+  "gemini-3.5-flash-lite": {
+   "input_per_mtok_usd": 0.3,
+   "output_per_mtok_usd": 2.5,
+   "notes": ""
+  },
+  "gemini-3.6-flash": {
+   "input_per_mtok_usd": 0.75,
+   "output_per_mtok_usd": 3.75,
+   "notes": "promo through 2026-12-31; from 2027-01-01 1.50/7.50"
+  },
+  "gemini-3.7-flash": {
+   "input_per_mtok_usd": null,
+   "output_per_mtok_usd": null,
+   "notes": "not listed on pricing page (first 100k chars read)"
+  },
+  "gemini-3.8-flash": {
+   "input_per_mtok_usd": 0.75,
+   "output_per_mtok_usd": 3.75,
+   "notes": "promo through 2026-12-31; from 2027-01-01 1.50/7.50"
+  },
+  "gemini-2.5-flash": {
+   "input_per_mtok_usd": null,
+   "output_per_mtok_usd": null,
+   "notes": "not listed on pricing page (first 100k chars read)"
+  }
+ }
+}

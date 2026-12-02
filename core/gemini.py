@@ -65,12 +65,13 @@ def clear_client_cache() -> None:
         _CLIENT_CACHE.clear()
 
 MODEL_CHOICES = {
-    "균형 (3.0 Flash — 권장)": "gemini-3-flash-preview",
-    "품질 우선 (3.1 Pro — 정밀·느림)": "gemini-3.1-pro-preview",
-    "속도 우선 (Flash Lite — 최속)": "gemini-flash-lite-latest",
+    "균형 (3.6 Flash — 권장)": "gemini-3.6-flash",
+    "품질 우선 (3.8 Flash — 최고 품질·느림)": "gemini-3.8-flash",
+    "속도·저가 우선 (3.1 Flash-Lite — 최속)": "gemini-3.1-flash-lite",
+    "이전 기본 (3.0 Flash)": "gemini-3-flash-preview",
 }
-DEFAULT_MODEL = "gemini-3-flash-preview"
-_FALLBACK_ORDER = ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-flash-lite-latest")
+DEFAULT_MODEL = "gemini-3.6-flash"
+_FALLBACK_ORDER = ("gemini-3.6-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-flash-lite-latest")
 
 _active_model = DEFAULT_MODEL
 

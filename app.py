@@ -686,9 +686,55 @@ CAPTURE_HINT = (
 )
 
 
+class _PastedFile:
+    """chat_input으로 붙여넣은 이미지를 UploadedFile처럼 다루기 위한 얇은 래퍼."""
+
+    def __init__(self, name: str, data: bytes):
+        self.name = name
+        self.size = len(data)
+        self._data = data
+
+    def getvalue(self) -> bytes:
+        return self._data
+
+
+def _pasted_sources(prefix: str, consent: bool) -> list:
+    """Ctrl+V 붙여넣기(채팅 입력창 방식) 이미지 목록. 세션에만 보관한다.
+
+    st.file_uploader는 붙여넣기를 지원하지 않지만 st.chat_input(accept_file)은 지원한다.
+    컨테이너 안에 두면 화면 하단 고정이 아니라 그 자리에 그려진다.
+    """
+    key = f"{prefix}pasted_imgs"
+    store: list = st.session_state.setdefault(key, [])
+    with st.container():
+        st.caption(
+            "📋 **붙여넣기**: 아래 입력칸을 클릭하고 **Ctrl+V**(캡처 이미지) → **Enter** 하면 "
+            "추가됩니다. (파일 업로드와 같이 쓸 수 있음)"
+        )
+        value = st.chat_input(
+            "여기 클릭 후 Ctrl+V → Enter (이미지 붙여넣기)",
+            accept_file="multiple",
+            file_type=list(ALLOWED_EXTENSIONS),
+            key=f"{prefix}paste_input",
+            disabled=not consent,
+        )
+    if value is not None and consent:
+        for f in getattr(value, "files", None) or []:
+            if len(store) >= 10:
+                break
+            store.append(_PastedFile(f"붙여넣기_{len(store) + 1}_{f.name}", f.getvalue()))
+    if store:
+        st.caption(f"붙여넣은 이미지 {len(store)}개 포함됨")
+        if st.button("붙여넣은 이미지 비우기", key=f"{prefix}paste_clear"):
+            store.clear()
+            st.rerun()
+    return list(store) if consent else []
+
+
 def _image_sources(prefix: str, consent: bool, img_files) -> list:
     """업로드 파일 + (켜져 있으면) 카메라 사진 1장."""
     files = list(img_files or [])
+    files.extend(_pasted_sources(prefix, consent))
     if st.toggle(
         "📷 휴대폰·웹캠으로 바로 찍기",
         key=f"{prefix}image_camera_on",
@@ -1813,7 +1859,7 @@ with st.sidebar:
         "AI 모델",
         list(MODEL_CHOICES.keys()),
         key="model_choice",
-        help="균형(3.0 Flash)이 품질·속도 모두 무난하여 기본값입니다. 품질 우선(3.1 Pro)은 더 정밀하지만 2배 이상 느립니다. 속도 우선(Flash Lite)은 가장 빠릅니다.",
+        help="균형(3.6 Flash)이 자체 평가에서 품질·속도 모두 무난하여 기본값입니다. 품질 우선(3.8 Flash)은 가장 정밀하지만 3배 가량 느립니다. 속도·저가 우선(3.1 Flash-Lite)은 가장 빠르고 비용이 약 1/8이지만 분량 조절 품질이 낮습니다.",
     )
     set_active_model(MODEL_CHOICES[model_choice])
 
