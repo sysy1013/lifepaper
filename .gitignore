@@ -32,3 +32,42 @@ venv/
 Thumbs.db
 .idea/
 .vscode/
+
+# ── 학생 실데이터 방지 (명렬표·생기부 원본·스캔·내려받은 결과는 절대 커밋 금지) ──
+# 테스트용 합성 데이터는 tests/ 아래에만 두고 아래 예외로 허용한다.
+*.hwp
+*.hwpx
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*.ods
+*.zip
+*.docx
+*.pptx
+*.png
+*.jpg
+*.jpeg
+*.webp
+students/
+roster*/
+명렬표*
+생기부*
+자기평가서*
+!docs/*사용설명서.docx
+!tests/**/*.csv
+!tests/**/*.xlsx
+!tests/**/*.png
+
+# ── 로컬 로그·덤프·캐시·개인 메모 ──
+*.log
+*.dump
+*.sqlite
+*.db
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.bak
+*.orig
+*.local.md
+NOTES.local*
