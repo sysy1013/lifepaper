@@ -95,7 +95,7 @@ def test_single_adjust_bytes_never_exceeds_limit(make_app, monkeypatch):
         _mode2(at)
         at.session_state["draft_text"] = LONG
         at.run()
-        # 사이드바 기준(바이트 · 세특 500자 = 1500B)이 기본 목표가 되고 별도 기준 라디오는 없다.
+        # 화면 맨 위 분량 기준(바이트 · 세특 500자 = 1500B)이 기본 목표가 되고 별도 기준 라디오는 없다.
         assert at.number_input(key="len_b_draft").value == 1500
         assert not any(r.key == "unit_draft" for r in at.radio)
         _ack_all(at)
@@ -112,7 +112,7 @@ def test_single_adjust_bytes_never_exceeds_limit(make_app, monkeypatch):
     assert any("되돌리기" in str(b.label) for b in at.button)
 
 
-def test_single_adjust_default_follows_sidebar_chars(make_app):
+def test_single_adjust_default_follows_item_chars(make_app):
     at = make_app()
 
     def go(at):
@@ -121,8 +121,8 @@ def test_single_adjust_default_follows_sidebar_chars(make_app):
         at.run()
         assert at.number_input(key="len_draft").value == 500
         # 창체 항목을 고르면 전용 작성 화면으로 바뀌고 그 한도(2026 진로 500자)를 따른다.
-        at.selectbox(key="neis_item").set_value("진로활동 (500자)").run()
-        assert at.radio(key="act_sec_choice").value == "진로활동"
+        at.radio(key="act_sec_choice").set_value("진로활동").run()
+        assert at.session_state["neis_item"] == "진로활동 (500자)"
         at.session_state["act_sec_draft_text_career"] = LONG
         at.run()
         assert at.number_input(key="len_act_sec_career").value == 500

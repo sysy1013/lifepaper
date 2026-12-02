@@ -59,6 +59,11 @@ def _mode2(at):
     mode.set_value("✍️ 세특 초안 작성").run()
 
 
+def _mode1(at):
+    mode = next(r for r in at.radio if "✍️ 세특 초안 작성" in r.options)
+    mode.set_value("🔍 기재 금지 표현 검토").run()
+
+
 def _section(at, name):
     at.radio(key="act_sec_choice").set_value(name).run()
 
@@ -112,8 +117,8 @@ def test_each_section_renders_form(make_app, key):
 
     _run(at, go)
     assert not at.exception
-    assert normalize_neis_item(at.selectbox(key="neis_item").value)
-    assert NEIS_LIMITS[at.selectbox(key="neis_item").value] == sec.limit_chars
+    assert normalize_neis_item(at.session_state["neis_item"])
+    assert NEIS_LIMITS[at.session_state["neis_item"]] == sec.limit_chars
     keys = {t.key for t in at.text_area}
     for f in sec.inputs:
         if f.key == "club_type":
@@ -125,16 +130,22 @@ def test_each_section_renders_form(make_app, key):
     assert any(f"{sec.name} 초안 생성" in str(b.label) for b in at.button)
 
 
-def test_sidebar_change_switches_section_and_back(make_app):
+def test_review_item_change_switches_section_and_back(make_app):
     at = make_app()
 
     def go(at):
         _mode2(at)
         assert at.radio(key="act_sec_choice").value == "교과 세특"
+        # 검토 화면에서 항목을 바꾸면 초안 화면 '작성 영역'이 따라온다(모드 전환에도 값 유지).
+        _mode1(at)
         at.selectbox(key="neis_item").set_value("행동특성 및 종합의견 (300자)").run()
+        _mode2(at)
         assert at.radio(key="act_sec_choice").value == "행동특성 및 종합의견"
         _section(at, "교과 세특")
+        assert at.session_state["neis_item"].startswith("세특")
+        _mode1(at)
         assert at.selectbox(key="neis_item").value.startswith("세특")
+        _mode2(at)
         assert any("과목명" in str(t.label) for t in at.text_input)
 
     _run(at, go)
@@ -386,6 +397,35 @@ def test_mode1_shows_forbidden_panel_for_activity_item(make_app):
     _run(at, go)
     assert not at.exception
     assert "이 영역에서 쓰면 안 되는 것" in " ".join(str(e.label) for e in at.expander)
+
+
+def test_item_and_unit_not_in_sidebar(make_app):
+    """생기부 항목·분량 기준은 사이드바가 아니라 모드 화면(본문)에 있다."""
+    at = make_app()
+    side_keys = {w.key for w in list(at.sidebar.selectbox) + list(at.sidebar.radio)}
+    assert "neis_item" not in side_keys and "len_unit" not in side_keys
+    # 모드 1(기본): 본문에 항목 selectbox + 분량 기준 radio
+    main_keys = {w.key for w in list(at.main.selectbox) + list(at.main.radio)}
+    assert {"neis_item", "len_unit"} <= main_keys
+
+    def go(at):
+        at.radio(key="len_unit").set_value("NEIS 바이트 (한글 3B)").run()
+        at.selectbox(key="neis_item").set_value("진로활동 (500자)").run()
+        _mode2(at)
+
+    _run(at, go)
+    assert not at.exception
+    side_keys = {w.key for w in list(at.sidebar.selectbox) + list(at.sidebar.radio)}
+    assert "neis_item" not in side_keys and "len_unit" not in side_keys
+    # 모드 2: '작성 영역' 옆 분량 기준(값 유지). 항목 selectbox는 작성 영역과 중복이라 없음.
+    assert at.radio(key="len_unit").value.startswith("NEIS 바이트")
+    assert any(r.key == "len_unit" for r in at.main.radio)
+    assert at.radio(key="act_sec_choice").value == "진로활동"
+    assert not any(s.key == "neis_item" for s in at.selectbox)
+    assert "1,500B" in " ".join(str(c.value) for c in at.caption)
+    # 사이드바 전역 설정은 그대로
+    assert any(s.key == "model_choice" for s in at.sidebar.selectbox)
+    assert any(t.key == "auto_polish" for t in at.sidebar.toggle)
 
 
 def test_clear_all_session_clears_act_keys(make_app, monkeypatch):

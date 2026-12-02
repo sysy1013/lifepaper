@@ -1098,7 +1098,7 @@ def render_proofread_block(
 # Gemini 분량 조절 실행 UI (줄이기/늘리기)
 # ──────────────────────────────────────────────
 def sidebar_uses_bytes() -> bool:
-    """사이드바 '분량 기준'이 NEIS 바이트인지 (모든 분량 판정·조절이 이 값을 따른다)."""
+    """화면 맨 위 '분량 기준'(len_unit)이 NEIS 바이트인지 (모든 분량 판정·조절이 이 값을 따른다)."""
     return str(st.session_state.get("len_unit", "")).startswith("NEIS 바이트")
 
 
@@ -1143,7 +1143,7 @@ def render_length_adjuster(
     widget_key: str,
     clear_keys: tuple[str, ...] = (),
 ) -> None:
-    """세션 상태 state_key 본문의 분량을 사이드바 '분량 기준'(글자/NEIS 바이트)에 맞춰 조절한다.
+    """세션 상태 state_key 본문의 분량을 화면 맨 위 '분량 기준'(글자/NEIS 바이트)에 맞춰 조절한다.
 
     목표 기본값 = default_len(항목 제한 글자 수, 바이트 기준이면 ×3). 결과는 실제 글자 수·바이트를
     재어 확인하고(core.length.adjust_to_target), 넘치면 재시도 후 문장 경계에서 다듬는다.
@@ -1178,8 +1178,8 @@ def render_length_adjuster(
         else "현재 분량"
     )
     st.caption(
-        f"기준: 사이드바 **분량 기준 = {basis}** · 기본 목표 = {base_txt}. "
-        "기준을 바꾸려면 사이드바에서 고르세요."
+        f"기준: **분량 기준 = {basis}** · 기본 목표 = {base_txt}. "
+        "기준을 바꾸려면 화면 맨 위 '분량 기준'에서 고르세요."
     )
 
     gate_ok = render_risk_gate([text], f"risk_ack_len_{widget_key}", mask_map)
@@ -1291,7 +1291,7 @@ def render_bulk_length_fit(
 ) -> None:
     """분량 초과 학생의 본문을 병렬로 목표 분량(상한)에 맞춘다 (결과는 field 키에 저장).
 
-    목표 = bulk_fit_target(사이드바 항목 제한, 사이드바 분량 기준, 글자 목표). 단일 분량 조절과 같은
+    목표 = bulk_fit_target(항목 제한, 분량 기준, 글자 목표). 단일 분량 조절과 같은
     core.length.adjust_to_target으로 결과를 실제로 재어 확인·재시도·로컬 다듬기를 한다.
     send_ok는 호출 측 공통 개인정보 게이트 결과, send_map은 그 게이트가 점검한 마스킹 맵
     (주어지면 그대로 써서 점검한 텍스트와 실제 전송 텍스트를 일치시킨다).
@@ -1310,7 +1310,7 @@ def render_bulk_length_fit(
         disabled=not (over and send_ok),
     )
     if not limit:
-        box.caption("사이드바 항목이 '제한 없음'이라 맞출 기준이 없습니다.")
+        box.caption("생기부 항목이 '제한 없음'이라 맞출 기준이 없습니다.")
     elif not over:
         box.caption(f"✅ 목표 {target:,}{unit_label(unit)} 초과 학생 없음")
     else:
@@ -1394,7 +1394,7 @@ def render_highlight_box(
 def render_length_metrics(text: str, limit: int) -> None:
     """글자 수·NEIS 바이트 지표와 제한 초과 여부를 표시한다.
 
-    초과 판정은 사이드바에서 선택한 분량 기준(len_unit)을 따른다.
+    초과 판정은 화면 맨 위에서 선택한 분량 기준(len_unit)을 따른다.
     바이트 기준일 때 유효 제한은 글자 수 제한 × 3이다.
     """
     char_with_space = len(text)
@@ -1594,7 +1594,7 @@ def render_guide() -> None:
         with st.container(border=True):
             st.markdown("### 🔍 검토 워크플로")
             st.markdown(
-                "1️⃣ 사이드바 설정 — 희망 진로 · NEIS 항목/분량 기준 · 개인정보 마스킹\n\n"
+                "1️⃣ 설정 — 사이드바: 희망 진로 · 개인정보 마스킹 / 화면 맨 위: 생기부 항목 · 분량 기준\n\n"
                 "2️⃣ 파일 업로드 — txt · hwp · hwpx · docx · pdf 여러 개, "
                 "또는 반 전체 명렬표 xlsx · csv 1개 (또는 직접 붙여넣기)\n\n"
                 "3️⃣ **🔍 검토 실행**\n\n"
@@ -1605,11 +1605,11 @@ def render_guide() -> None:
         with st.container(border=True):
             st.markdown("### ✍️ 초안 워크플로")
             st.markdown(
-                "1️⃣ 과목명 · 수행평가 활동 내용 입력\n\n"
+                "1️⃣ 작성 영역 · 분량 기준 선택 → 과목명 · 수행평가 활동 내용 입력\n\n"
                 "2️⃣ 자기평가서 — 파일 여러 개, 엑셀 양식 1개, 또는 **캡처·사진 이미지**(1명분) (없어도 진행 가능)\n\n"
                 "3️⃣ (선택) 예시 세특 문체 참고 · **⚖️ 2버전 생성 후 비교** 토글\n\n"
                 "4️⃣ **✍️ 초안 생성**\n\n"
-                "5️⃣ 다듬기 — 피드백 반영 재생성 · 분량 맞추기(사이드바 분량 기준, 결과를 실측해 상한 보장) · 품질 진단 · 오탈자 검사"
+                "5️⃣ 다듬기 — 피드백 반영 재생성 · 분량 맞추기(화면 맨 위 분량 기준, 결과를 실측해 상한 보장) · 품질 진단 · 오탈자 검사"
             )
 
     # ── (b) 파일 형식 안내 ──
@@ -1636,11 +1636,14 @@ def render_guide() -> None:
         "| **개인정보 마스킹** | 등록한 단어를 전송 전 《비공개n》으로 치환하고 결과에서 복원 | 학생 이름·학번 등 개인정보 보호 |\n"
         "| **마스킹 자동 제안** | 개인정보로 보이는 표현을 찾아 목록 추가 제안 | 마스킹 누락 방지 |\n"
         "| **희망 진로/학과** | 대체 표현 추천·진로 연계 서술에 활용 | 검토·초안 모두 |\n"
-        "| **NEIS 항목 · 분량 기준** | 항목별 글자 수 제한 기준으로 초과 검사 (글자 수 또는 바이트) | 분량 초과 점검 |\n"
         "| **사용자 정의 금칙어** | 학교명 등 반드시 걸러야 할 단어를 규칙 검출에 추가 | 학교·학원명 차단 |\n"
         "| **작업 이력** | 이번 세션 결과를 시각과 함께 기록 · TXT 다운로드 | 이전 결과 되찾기 |\n"
         "| **오탐 무시 목록** | 오탐으로 표시한 검출어를 이후 결과에서 제외 | 반복되는 오탐 정리 |\n"
         "| **🗑️ 작업 내용 모두 지우기** | 이 브라우저 세션에 남은 입력·결과를 한 번에 삭제 | 공용 PC 사용 후 |"
+    )
+    st.caption(
+        "📏 **생기부 항목 · 분량 기준**은 모드별 설정이라 사이드바가 아니라 각 화면 맨 위에 있습니다 "
+        "(검토: 생기부 항목 + 분량 기준 / 초안: 작성 영역 + 분량 기준)."
     )
 
     # ── (d) 자주 묻는 질문 ──
@@ -1794,40 +1797,13 @@ with st.sidebar:
         )
     mask_map = build_mask_map(parse_custom_words(mask_words_raw))
 
-    render_side_label("학생·항목")
+    render_side_label("학생")
     major = st.text_input(
         "학생의 희망 진로/학과",
         placeholder="예: 의예과, 컴퓨터공학과, 교육학과 …",
         help="검토 시 대체 표현 추천, 초안 작성 시 진로 연계 서술에 활용됩니다.",
         key="major",
     )
-
-    # 항목 라벨이 바뀌면 세션에 남은 옛 라벨이 selectbox 옵션과 어긋나 오류가 난다.
-    # 옛 라벨('진로활동 (700자)' 등)은 새 라벨로 옮기고, 알 수 없는 값만 지운다.
-    if "neis_item" in st.session_state:
-        _norm_item = normalize_neis_item(st.session_state.get("neis_item"))
-        if _norm_item is None:
-            st.session_state.pop("neis_item", None)
-        elif _norm_item != st.session_state["neis_item"]:
-            st.session_state["neis_item"] = _norm_item
-    neis_item = st.selectbox(
-        "생기부 항목 (NEIS 글자 수 제한)",
-        list(NEIS_LIMITS.keys()),
-        key="neis_item",
-        help="선택한 항목의 글자 수 제한을 기준으로 분량 초과 여부를 검사합니다. "
-        f"{NEIS_LIMITS_NOTE}. 초안 작성 화면의 '작성 영역' 선택과 연동됩니다.",
-    )
-    neis_limit = NEIS_LIMITS[neis_item]
-    st.caption(f"📏 글자 수 제한: {NEIS_LIMITS_NOTE}")
-
-    use_bytes = st.radio(
-        "분량 기준",
-        ["글자 수 (공백 포함)", "NEIS 바이트 (한글 3B)"],
-        horizontal=True,
-        key="len_unit",
-        help="NEIS 바이트 기준은 글자 수 제한을 자→바이트(×3)로 환산해 초과 여부를 판정합니다. "
-        "화면의 분량 표시·✂️ 분량 맞추기·📏 일괄 맞추기가 모두 이 기준과 위 항목 제한을 따릅니다.",
-    ).startswith("NEIS 바이트")
 
     render_side_label("검사 설정")
     # 모델 라인업이 바뀌면 세션에 남은 옛 라벨이 selectbox 옵션과 어긋나 오류가 난다.
@@ -1931,6 +1907,72 @@ with st.sidebar:
         use_container_width=True,
         on_click=clear_all_session,
     )
+
+
+# ── 생기부 항목 · 분량 기준 (모드 화면에서 그린다) ──
+# 두 값은 모드별 설정이라 사이드바가 아니라 검토(모드 1) 화면 맨 위, 초안(모드 2) '작성 영역' 옆에
+# 둔다. 위젯이 그려지지 않는 실행(사용 안내 등)에서도 값이 사라지지 않도록 매 실행 세션 값을
+# 자기 자신에 다시 써 두고(위젯 생성 전이라 안전), 위젯보다 먼저 읽는 곳은 아래 전역 기본값을 쓴다.
+NEIS_ITEM_KEY = "neis_item"
+LEN_UNIT_KEY = "len_unit"
+LEN_UNIT_OPTIONS = ("글자 수 (공백 포함)", "NEIS 바이트 (한글 3B)")
+
+# 항목 라벨이 바뀌면 세션에 남은 옛 라벨이 selectbox 옵션과 어긋나 오류가 난다.
+# 옛 라벨('진로활동 (700자)' 등)은 새 라벨로 옮기고, 알 수 없는 값만 지운다.
+if NEIS_ITEM_KEY in st.session_state:
+    _norm_item = normalize_neis_item(st.session_state.get(NEIS_ITEM_KEY))
+    if _norm_item is None:
+        st.session_state.pop(NEIS_ITEM_KEY, None)
+    else:
+        st.session_state[NEIS_ITEM_KEY] = _norm_item
+if st.session_state.get(LEN_UNIT_KEY) not in (None, *LEN_UNIT_OPTIONS):
+    st.session_state.pop(LEN_UNIT_KEY, None)
+elif LEN_UNIT_KEY in st.session_state:
+    st.session_state[LEN_UNIT_KEY] = st.session_state[LEN_UNIT_KEY]
+
+neis_item = st.session_state.get(NEIS_ITEM_KEY) or next(iter(NEIS_LIMITS))
+neis_limit = NEIS_LIMITS[neis_item]
+use_bytes = str(st.session_state.get(LEN_UNIT_KEY, "")).startswith("NEIS 바이트")
+
+
+def _render_len_unit_radio() -> None:
+    """'분량 기준'(글자 수/NEIS 바이트) 라디오. 전역 use_bytes를 갱신한다."""
+    global use_bytes
+    use_bytes = st.radio(
+        "분량 기준",
+        list(LEN_UNIT_OPTIONS),
+        horizontal=True,
+        key=LEN_UNIT_KEY,
+        help="NEIS 바이트 기준은 글자 수 제한을 자→바이트(×3)로 환산해 초과 여부를 판정합니다. "
+        "화면의 분량 표시·✂️ 분량 맞추기·📏 일괄 맞추기가 모두 이 기준과 항목 제한을 따릅니다.",
+    ).startswith("NEIS 바이트")
+
+
+def limit_caption() -> str:
+    """현재 항목 제한을 분량 기준 단위로 보여 주는 한 줄."""
+    if not neis_limit:
+        return "📏 항목 제한 없음 — 분량 초과를 검사하지 않습니다."
+    if use_bytes:
+        return f"📏 항목 제한 {neis_limit:,}자 = {neis_limit * 3:,}B ({NEIS_LIMITS_NOTE})"
+    return f"📏 항목 제한 {neis_limit:,}자 ({NEIS_LIMITS_NOTE})"
+
+
+def render_review_length_settings() -> None:
+    """모드 1 맨 위: 생기부 항목(NEIS 글자 수 제한) + 분량 기준. 전역 값을 갱신한다."""
+    global neis_item, neis_limit
+    c_item, c_unit = st.columns([3, 2])
+    with c_item:
+        neis_item = st.selectbox(
+            "생기부 항목 (NEIS 글자 수 제한)",
+            list(NEIS_LIMITS.keys()),
+            key=NEIS_ITEM_KEY,
+            help="선택한 항목의 글자 수 제한을 기준으로 분량 초과 여부를 검사합니다. "
+            f"{NEIS_LIMITS_NOTE}. 초안 작성 화면의 '작성 영역' 선택과 연동됩니다.",
+        )
+        neis_limit = NEIS_LIMITS[neis_item]
+    with c_unit:
+        _render_len_unit_radio()
+    st.caption(limit_caption())
 
 
 # ── 자동 마스킹 안전망 ──
@@ -2112,7 +2154,7 @@ def load_files_safely(files) -> list[tuple[str, str]]:
 
 # ──────────────────────────────────────────────
 # 창의적 체험활동(자율·자치/동아리/진로)·행동특성 초안 (모드 2 '작성 영역')
-# 사이드바 'NEIS 항목'(neis_item)이 단일 기준이다. 본문 '작성 영역' 선택은 그 값을 바꾸고,
+# 'NEIS 항목'(neis_item, 세션 상태)이 단일 기준이다. 본문 '작성 영역' 선택은 그 값을 바꾸고,
 # 매 실행 neis_item에서 다시 계산되므로 두 선택이 어긋나지 않는다.
 # ──────────────────────────────────────────────
 SETEUK_CHOICE = "교과 세특"
@@ -2128,7 +2170,7 @@ def _md_escape(s: str) -> str:
 
 
 def activity_section_key(item: str | None) -> str | None:
-    """사이드바 NEIS 항목 라벨 → core.activities 섹션 key. 세특·제한 없음은 None."""
+    """NEIS 항목 라벨 → core.activities 섹션 key. 세특·제한 없음은 None."""
     try:
         return get_activity_section(item or "").key
     except KeyError:
@@ -2136,7 +2178,7 @@ def activity_section_key(item: str | None) -> str | None:
 
 
 def neis_item_for_section(sec_key: str | None, current: str | None) -> str:
-    """작성 영역 → 사이드바 NEIS 항목 라벨. 세특을 고르면 '제한 없음'은 그대로 둔다."""
+    """작성 영역 → NEIS 항목 라벨. 세특을 고르면 '제한 없음'은 그대로 둔다."""
     if sec_key is None:
         if current in NEIS_LIMITS and activity_section_key(current) is None:
             return current
@@ -2145,7 +2187,7 @@ def neis_item_for_section(sec_key: str | None, current: str | None) -> str:
 
 
 def _on_act_sec_choice() -> None:
-    """본문 '작성 영역' 선택 → 사이드바 NEIS 항목 동기화 (위젯 생성 전 콜백)."""
+    """본문 '작성 영역' 선택 → NEIS 항목(neis_item) 동기화 (위젯 생성 전 콜백)."""
     choice = st.session_state.get(ACT_SEC_CHOICE_KEY)
     sec_key = None if choice == SETEUK_CHOICE else get_activity_section(choice).key
     st.session_state["neis_item"] = neis_item_for_section(
@@ -2154,21 +2196,29 @@ def _on_act_sec_choice() -> None:
 
 
 def render_draft_section_chooser() -> str | None:
-    """모드 2 맨 위 '작성 영역' 선택. 반환: 창체·행특 섹션 key, 교과 세특이면 None."""
+    """모드 2 맨 위 '작성 영역' 선택 + 분량 기준. 반환: 창체·행특 섹션 key, 교과 세특이면 None.
+
+    작성 영역이 곧 생기부 항목(NEIS 글자 수 제한)이므로 모드 2에는 별도 항목 선택을 두지 않는다.
+    """
     sec_key = activity_section_key(neis_item)
     st.session_state[ACT_SEC_CHOICE_KEY] = (
         SETEUK_CHOICE if sec_key is None else ACTIVITY_SECTIONS[sec_key].name
     )
-    with st.container(key="lp_seg_act_sec"):
-        st.radio(
-            "작성 영역",
-            ACT_SEC_CHOICES,
-            horizontal=True,
-            key=ACT_SEC_CHOICE_KEY,
-            on_change=_on_act_sec_choice,
-            help="고르면 사이드바 'NEIS 항목'(글자 수 제한)도 같이 바뀝니다. "
-            f"{NEIS_LIMITS_NOTE}.",
-        )
+    c_sec, c_unit = st.columns([3, 2])
+    with c_sec:
+        with st.container(key="lp_seg_act_sec"):
+            st.radio(
+                "작성 영역",
+                ACT_SEC_CHOICES,
+                horizontal=True,
+                key=ACT_SEC_CHOICE_KEY,
+                on_change=_on_act_sec_choice,
+                help="고른 영역의 NEIS 글자 수 제한으로 분량을 판정합니다(검토 화면의 '생기부 항목'과 연동). "
+                f"{NEIS_LIMITS_NOTE}.",
+            )
+    with c_unit:
+        _render_len_unit_radio()
+    st.caption(limit_caption())
     return sec_key
 
 
@@ -2565,7 +2615,7 @@ def render_activity_draft(sec_key: str) -> None:
                 st.error(f"❌ Gemini API 호출 실패: {safe_error(e)}")
     render_action_status(api_key, gate_ok=rok)
     st.info(
-        "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드(사이드바 항목 동일)에 붙여넣으면 "
+        "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드(생기부 항목 연동)에 붙여넣으면 "
         "Gemini 문맥 심사까지 한 번 더 확인할 수 있습니다."
     )
 
@@ -2591,8 +2641,9 @@ st.divider()
 # 모드 1: 기재 금지 표현 검토
 # ══════════════════════════════════════════════
 if mode == "🔍 기재 금지 표현 검토":
+    render_review_length_settings()
     render_step(1, "생기부 텍스트 입력")
-    # 사이드바 항목이 창체·행특이면 그 영역의 기재 금지 목록을 참고로 보여 준다(분량 검사는 항목 제한).
+    # 선택한 항목이 창체·행특이면 그 영역의 기재 금지 목록을 참고로 보여 준다(분량 검사는 항목 제한).
     _m1_sec = activity_section_key(neis_item)
     if _m1_sec is not None:
         render_forbidden_panel(_m1_sec)
@@ -3085,7 +3136,7 @@ if mode == "🔍 기재 금지 표현 검토":
         render_ignore_control(all_findings, "ign_batch")
         ignored_now = set(st.session_state["ignored_words"])
 
-        # 반 전체 요약표 (사이드바에서 선택한 분량 기준으로 계산)
+        # 반 전체 요약표 (화면 맨 위 분량 기준으로 계산)
         count_label = "NEIS 바이트" if use_bytes else "글자 수"
         eff_limit = neis_limit * 3 if use_bytes else neis_limit
         unit = "byte" if use_bytes else "자"
@@ -3431,7 +3482,7 @@ else:
 
     draft_category = category_for_neis_item(neis_item)
     st.caption(
-        f"✏️ 작성 항목: **{draft_category}** — 사이드바 'NEIS 항목' 선택을 따릅니다."
+        f"✏️ 작성 항목: **{draft_category}** — 위 '작성 영역' 선택을 따릅니다."
     )
 
     if draft_category == "세특":
@@ -3742,8 +3793,8 @@ else:
         max_value=1500,
         value=min(max(default_len, 200), 1500),
         step=50,
-        help="사이드바에서 선택한 NEIS 항목의 제한이 기본값으로 반영됩니다. "
-        "이 값은 '생성할 때' 목표이며, 분량 초과 판정·분량 맞추기 상한은 사이드바 항목 제한·분량 기준을 따릅니다.",
+        help="위 '작성 영역'의 NEIS 글자 수 제한이 기본값으로 반영됩니다. "
+        "이 값은 '생성할 때' 목표(글자 수)이며, 분량 초과 판정·분량 맞추기 상한은 항목 제한·위 '분량 기준'을 따릅니다.",
     )
     if neis_limit and target_len > neis_limit:
         st.caption(
@@ -4271,7 +4322,7 @@ else:
 
         st.subheader("📄 학생별 초안")
         for b in ok:
-            # 분량 초과는 사이드바 분량 기준(글자/NEIS 바이트)을 따른다.
+            # 분량 초과는 화면 맨 위 분량 기준(글자/NEIS 바이트)을 따른다.
             over = bool(over_limit_entries([b], lambda x: x["draft"], neis_limit, use_bytes))
             size_txt = (
                 f"{neis_bytes(b['draft']):,}B" if use_bytes else f"{len(b['draft']):,}자"
