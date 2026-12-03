@@ -53,6 +53,13 @@ def merge_findings(rule_items: list[dict], gemini_items: list[dict]) -> list[dic
     return list(merged.values())
 
 
+def detect_label(finding: dict) -> str:
+    """검토 결과 하나의 출처 표시: '규칙' 또는 'AI 판단' (리포트 '검출' 칸과 같은 판정)."""
+    from core.report import DETECT_AI, DETECT_RULE, SOURCE_AI, finding_source
+
+    return DETECT_AI if finding_source(finding) == SOURCE_AI else DETECT_RULE
+
+
 _SPAN_FIELDS = ("start", "end", "spans")
 
 

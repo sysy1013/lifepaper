@@ -233,5 +233,6 @@ def test_wrap_ai_thread_safe_meter():
 
 
 def test_mode_labels_constants():
-    assert appkit.MODE_DRAFT == "✍️ 세특 초안 작성"
+    assert appkit.MODE_DRAFT == "✍️ 초안 쓰기 (세특·창체·행특)"
+    assert appkit.MODE_DRAFT in appkit.MODE_OPTIONS
     assert appkit.MODE_OPTIONS[0] == appkit.MODE_REVIEW

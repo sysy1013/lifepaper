@@ -20,7 +20,7 @@ def _has(warnings, keyword):
 
 # ── 기준 학년도·근거 쪽수 ──
 def test_rules_basis_label():
-    assert RULES_BASIS_LABEL == "2026학년도 기재요령(교육부훈령 제555호) 기준"
+    assert RULES_BASIS_LABEL == "2026학년도 기재요령(교육부훈령 제555호, 고등) 기준 · 쪽수는 인쇄쪽"
 
 
 def test_rule_patterns_have_rule_id_and_page_basis():

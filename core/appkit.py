@@ -25,7 +25,7 @@ from core.undo import has_undo, undo_stack_key
 # ──────────────────────────────────────────────
 MODE_KEY = "mode"
 MODE_REVIEW = "🔍 기재 금지 표현 검토"
-MODE_DRAFT = "✍️ 세특 초안 작성"
+MODE_DRAFT = "✍️ 초안 쓰기 (세특·창체·행특)"
 MODE_GUIDE = "📖 사용 안내"
 MODE_OPTIONS = (MODE_REVIEW, MODE_DRAFT, MODE_GUIDE)
 
@@ -424,3 +424,108 @@ def wrap_ai(fn, *, meter=None, model_getter=None, batch_getter=None):
 
     call.__wrapped_ai__ = True
     return call
+
+
+# ──────────────────────────────────────────────
+# 일괄 작업 도우미 (실패 재시도 · 요약표 · 필터)
+# ──────────────────────────────────────────────
+BATCH_FILTER_ALL = "전체"
+BATCH_FILTER_PROBLEM = "문제만"
+BATCH_FILTER_OVER = "분량 초과"
+BATCH_FILTER_MODES = (BATCH_FILTER_ALL, BATCH_FILTER_PROBLEM, BATCH_FILTER_OVER)
+
+
+def _is_failed(r) -> bool:
+    if r is None or isinstance(r, BaseException):
+        return True
+    if isinstance(r, dict):
+        return bool(r.get("error"))
+    return False
+
+
+def failed_indices(results) -> list[int]:
+    """실패한 항목 번호 목록. None·예외 객체·error 값이 있는 dict를 실패로 본다."""
+    return [i for i, r in enumerate(results or []) if _is_failed(r)]
+
+
+def merge_retry_results(results, idx_to_result: dict) -> list:
+    """재시도 결과({번호: 결과})를 원래 순서 목록에 끼워 넣은 새 목록 (입력은 바꾸지 않음).
+
+    범위를 벗어난 번호는 무시한다.
+    """
+    out = list(results or [])
+    for i, r in (idx_to_result or {}).items():
+        try:
+            k = int(i)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= k < len(out):
+            out[k] = r
+    return out
+
+
+def _quality_avg(q) -> float | None:
+    """core.gemini.quality_avg와 같은 계산(1~5 점수 평균) — gemini 모듈을 불러오지 않는다."""
+    if not isinstance(q, dict):
+        return None
+    vals = []
+    for s in q.get("scores", []) or []:
+        v = s.get("score") if isinstance(s, dict) else None
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            continue
+        if v != v:  # NaN
+            continue
+        vals.append(min(5.0, max(1.0, v)))
+    return sum(vals) / len(vals) if vals else None
+
+
+def batch_summary_rows(batch, limit_chars: int, use_bytes: bool = False) -> list[dict]:
+    """일괄 결과 목록 → 요약표 행 [{name, length, over_limit, risk_count, quality, proofread_count, error}].
+
+    - 분량 본문: revised → draft → text 순으로 처음 있는 값(내보내기와 같은 본문).
+    - length: use_bytes면 NEIS 바이트, 아니면 글자 수. 한도는 limit_chars(바이트면 ×3), 0이면 한도 없음.
+    - risk_count: findings 수(없으면 0). quality: 품질 평균(1~5, 소수 첫째 자리) 또는 None.
+    - proofread_count: 오탈자 수(검사 안 했으면 None). error: 실패 사유(없으면 '').
+    """
+    from core.rules import neis_bytes
+
+    lim = int(limit_chars or 0)
+    cap = lim * 3 if use_bytes else lim
+    rows: list[dict] = []
+    for b in batch or []:
+        b = b if isinstance(b, dict) else {}
+        body = b.get("revised") or b.get("draft") or b.get("text") or ""
+        length = neis_bytes(body) if use_bytes else len(body)
+        q = _quality_avg(b.get("quality"))
+        pr = b.get("proofread")
+        rows.append(
+            {
+                "name": str(b.get("name") or ""),
+                "length": length,
+                "over_limit": bool(cap) and length > cap,
+                "risk_count": len(b.get("findings") or []),
+                "quality": round(q, 1) if q is not None else None,
+                "proofread_count": len(pr) if isinstance(pr, (list, tuple)) else None,
+                "error": str(b.get("error") or ""),
+            }
+        )
+    return rows
+
+
+def filter_batch_rows(rows, mode: str) -> list[dict]:
+    """요약표 행 필터: '전체' | '문제만'(실패·분량 초과·검출·오탈자 있음) | '분량 초과'. 모르는 값은 전체."""
+    rows = list(rows or [])
+    if mode == BATCH_FILTER_OVER:
+        return [r for r in rows if r.get("over_limit")]
+    if mode == BATCH_FILTER_PROBLEM:
+        return [
+            r
+            for r in rows
+            if r.get("error")
+            or r.get("over_limit")
+            or (r.get("risk_count") or 0) > 0
+            or (r.get("proofread_count") or 0) > 0
+        ]
+    return rows

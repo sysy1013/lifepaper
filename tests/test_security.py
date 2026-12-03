@@ -155,10 +155,10 @@ def test_app_never_shows_api_key_on_gemini_error(monkeypatch):
         at = AppTest.from_file("app.py", default_timeout=60)
         at.secrets["GEMINI_API_KEY"] = FAKE_AQ
         at.run()
-        method = next(r for r in at.radio if "직접 붙여넣기" in r.options)
-        method.set_value("직접 붙여넣기").run()
+        method = next(r for r in at.radio if "붙여넣기" in r.options)
+        method.set_value("붙여넣기").run()
         at.text_area(key="input_text").input("실험 결과를 분석해 그래프로 정리함.").run()
-        btn = next(b for b in at.button if "검토 실행" in str(b.label))
+        btn = next(b for b in at.button if "금지 표현 찾기" in str(b.label))
         btn.click().run()
     finally:
         os.chdir(old)

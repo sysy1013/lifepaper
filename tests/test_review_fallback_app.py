@@ -70,10 +70,10 @@ def _btn(at, text):
 
 def _paste_and_review(at, text):
     def go():
-        method = next(r for r in at.radio if "직접 붙여넣기" in r.options)
-        method.set_value("직접 붙여넣기").run()
+        method = next(r for r in at.radio if "붙여넣기" in r.options)
+        method.set_value("붙여넣기").run()
         at.text_area(key="input_text").input(text).run()
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
 
     _run_in_root(go)
 
@@ -87,12 +87,12 @@ def test_single_review_shows_rules_only_report_on_401(app_factory):
     warnings = " ".join(str(w.value) for w in at.warning)
     assert AI_FAIL_TITLE in warnings and "401" in warnings
     assert any(AI_FAIL_CAPTION in str(c.value) for c in at.caption)
-    assert any("오류 리포트" in str(s.value) for s in at.subheader)
+    assert any("오류 리포트" in str(s.value) for s in at.markdown)
     assert len(at.dataframe) >= 1  # 오류 리포트 표
     assert "TOEIC" in screen and "구글" in screen
     res = at.session_state["review_result"]
     assert res["ai_ok"] is False and res["findings"]
-    assert not _btn(at, "검토 실행").disabled  # 바로 재시도 가능
+    assert not _btn(at, "금지 표현 찾기").disabled  # 바로 재시도 가능
     assert any(
         b.proto.label.startswith("📥 오류 리포트 CSV") for b in at.get("download_button")
     )
@@ -112,7 +112,7 @@ def test_retry_after_failure_replaces_with_ai_result(app_factory, monkeypatch):
     _paste_and_review(at, TEXT)
     assert at.session_state["review_result"]["ai_ok"] is False
     monkeypatch.setattr(gemini, "analyze_with_gemini", lambda *a, **k: [])
-    _run_in_root(lambda: _btn(at, "검토 실행").click().run())
+    _run_in_root(lambda: _btn(at, "금지 표현 찾기").click().run())
     assert not at.exception
     assert at.session_state["review_result"]["ai_ok"] is True
     assert not any(AI_FAIL_TITLE in str(w.value) for w in at.warning)
@@ -122,15 +122,15 @@ def test_batch_review_keeps_rules_only_results(app_factory):
     at = app_factory(PermissionError(f"403 PERMISSION_DENIED key={FAKE_KEY}"))
 
     def go():
-        method = next(r for r in at.radio if any(str(o).startswith("파일 업로드") for o in r.options))
-        method.set_value(next(o for o in method.options if str(o).startswith("파일 업로드"))).run()
+        method = next(r for r in at.radio if any(str(o).startswith("파일 올리기") for o in r.options))
+        method.set_value(next(o for o in method.options if str(o).startswith("파일 올리기"))).run()
         at.file_uploader(key="review_files").set_value(
             [
                 ("a.txt", TEXT.encode("utf-8"), "text/plain"),
                 ("b.txt", "실험 결과를 그래프로 정리함.".encode("utf-8"), "text/plain"),
             ]
         ).run()
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
 
     _run_in_root(go)
     assert not at.exception
@@ -182,9 +182,9 @@ def test_image_preprocess_cached_per_session(monkeypatch):
         method.set_value(next(o for o in method.options if "이미지로 읽기" in str(o))).run()
         at.checkbox(key="image_consent").check().run()
         at.file_uploader(key="image_files").set_value(("a.png", png, "image/png")).run()
-        _btn(at, "글자 읽기").click().run()
-        _btn(at, "대조 검증").click().run()
-        _btn(at, "글자 읽기").click().run()
+        _btn(at, "텍스트로 옮기기").click().run()
+        _btn(at, "원본과 다시 맞춰 보기").click().run()
+        _btn(at, "텍스트로 옮기기").click().run()
         return at
 
     at = _run_in_root(go)

@@ -12,7 +12,7 @@ from core.textclean import _INVISIBLE_RE as _TC_INVISIBLE_RE
 from core.textclean import _SPECIAL_SPACE_RE as _TC_SPECIAL_SPACE_RE
 
 # 점검 기준 학년도 표시 (2027학년도 규정은 미반영)
-RULES_BASIS_LABEL = "2026학년도 기재요령(교육부훈령 제555호) 기준"
+RULES_BASIS_LABEL = "2026학년도 기재요령(교육부훈령 제555호, 고등) 기준 · 쪽수는 인쇄쪽"
 
 # NEIS 항목별 입력 제한 (공백 포함 글자 수 기준)
 # 2026학년도 기재요령 p.78/p.158 기준(추정 표시된 항목 제외) — 글자 수는 p.208 표(core/activities.py와 동일).

@@ -7,6 +7,8 @@ import os
 
 import pytest
 
+from core.appkit import MODE_DRAFT
+
 from core import gemini
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,8 +59,8 @@ def _run(at, fn):
 
 
 def _mode2(at):
-    mode = next(r for r in at.radio if "✍️ 세특 초안 작성" in r.options)
-    mode.set_value("✍️ 세특 초안 작성").run()
+    mode = next(r for r in at.radio if MODE_DRAFT in r.options)
+    mode.set_value(MODE_DRAFT).run()
 
 
 def _btn(at, text):
@@ -109,7 +111,7 @@ def test_sidebar_toggle_default_on(make_app):
     at = make_app()
     tg = at.toggle(key="auto_polish")
     assert tg.value is True
-    assert "AI 티 줄이기" in str(tg.label) and "AI 호출 1회 추가" in str(tg.label)
+    assert "문장 다듬기" in str(tg.label) and "AI 호출 1회 추가" in str(tg.label)
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -218,7 +220,7 @@ def test_activity_manual_polish_error_is_safe(make_app, monkeypatch):
 
     _run(at, go)
     assert not at.exception
-    assert "Gemini API 호출 실패" in " ".join(str(e.value) for e in at.error)
+    assert "AI 응답을 받지 못했어요" in " ".join(str(e.value) for e in at.error)
     assert at.session_state["act_sec_draft_text_autonomy"] == REP
 
 

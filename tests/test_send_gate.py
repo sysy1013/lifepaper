@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from core.appkit import MODE_DRAFT
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 실제 키 형식이 아닌 테스트 전용 값
 FAKE_KEY = "test-" + "not-a-real-key"
@@ -32,16 +34,16 @@ def _btn(at, text):
 
 
 def _paste(at, text):
-    method = next(r for r in at.radio if "직접 붙여넣기" in r.options)
-    method.set_value("직접 붙여넣기").run()
+    method = next(r for r in at.radio if "붙여넣기" in r.options)
+    method.set_value("붙여넣기").run()
     at.text_area(key="input_text").input(text).run()
 
 
 def test_single_review_gate_unchanged(app):
     _paste(app, RISKY)
-    assert _btn(app, "검토 실행").disabled
+    assert _btn(app, "금지 표현 찾기").disabled
     app.checkbox(key="risk_ack").check().run()
-    assert not _btn(app, "검토 실행").disabled
+    assert not _btn(app, "금지 표현 찾기").disabled
 
 
 def test_pre_review_proofread_follows_review_gate(app):
@@ -53,17 +55,17 @@ def test_pre_review_proofread_follows_review_gate(app):
 
 def test_auto_mask_off_forces_gate_even_without_risk(app):
     _paste(app, "실험 결과를 분석해 그래프로 정리함.")
-    assert not _btn(app, "검토 실행").disabled
+    assert not _btn(app, "금지 표현 찾기").disabled
     app.toggle(key="auto_mask").set_value(False).run()
     assert any("자동 마스킹이 꺼져" in str(w.value) for w in app.warning)
-    assert _btn(app, "검토 실행").disabled
+    assert _btn(app, "금지 표현 찾기").disabled
     app.checkbox(key="risk_ack").check().run()
-    assert not _btn(app, "검토 실행").disabled
+    assert not _btn(app, "금지 표현 찾기").disabled
 
 
 def test_draft_generation_gate(app):
-    mode = next(r for r in app.radio if "✍️ 세특 초안 작성" in r.options)
-    mode.set_value("✍️ 세특 초안 작성").run()
+    mode = next(r for r in app.radio if MODE_DRAFT in r.options)
+    mode.set_value(MODE_DRAFT).run()
     app.text_area(key="performance_text").input(RISKY).run()
     assert _btn(app, "초안 생성").disabled
     app.checkbox(key="risk_ack_draft").check().run()
@@ -71,11 +73,11 @@ def test_draft_generation_gate(app):
 
 
 def test_draft_post_tools_are_gated(app):
-    mode = next(r for r in app.radio if "✍️ 세특 초안 작성" in r.options)
-    mode.set_value("✍️ 세특 초안 작성").run()
+    mode = next(r for r in app.radio if MODE_DRAFT in r.options)
+    mode.set_value(MODE_DRAFT).run()
     app.session_state["draft_text"] = RISKY
     app.run()
-    for label in ("피드백 반영하여 다시 쓰기", "품질 진단 실행", "오탈자 검사 실행", "분량 맞추기"):
+    for label in ("피드백 반영하여 다시 쓰기", "품질 진단 실행", "오탈자 검사 실행", "목표 분량에 맞게"):
         assert _btn(app, label).disabled, label
     app.checkbox(key="risk_ack_refine").check().run()
     assert not _btn(app, "피드백 반영하여 다시 쓰기").disabled

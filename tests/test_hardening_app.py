@@ -100,10 +100,10 @@ def test_session_model_passed_to_gemini(monkeypatch):
 
     def go(at):
         at.sidebar.selectbox(key="model_choice").set_value(choice).run()
-        at.radio(key="review_input_method").set_value("직접 붙여넣기").run()
+        at.radio(key="review_input_method").set_value("붙여넣기").run()
         at.text_area(key="input_text").input("실험 결과를 정리함.").run()
         _ack_all(at)
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -116,7 +116,7 @@ def test_mode_switch_keeps_inputs():
     at = _new()
 
     def go(at):
-        at.radio(key="review_input_method").set_value("직접 붙여넣기").run()
+        at.radio(key="review_input_method").set_value("붙여넣기").run()
         at.text_area(key="input_text").input("보존될 본문").run()
         at.radio(key=MODE_KEY).set_value(MODE_DRAFT).run()
         at.text_area(key="performance_text").input("수행평가 메모").run()
@@ -186,7 +186,7 @@ def test_empty_file_marked_error(monkeypatch):
             ]
         ).run()
         _ack_all(at)
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
 
     _run(at, go)
     assert not at.exception

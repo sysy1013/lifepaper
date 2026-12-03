@@ -379,6 +379,121 @@ for _rid, _definite in _DEFINITE_RULES.items():
 SEVERITY_DEFINITE = "위반"
 SEVERITY_CHECK = "주의"
 
+# 점검 기준 표시 (core.rules가 단일 원천 — 화면 캡션용으로 다시 내보냄)
+from core.rules import RULES_BASIS_LABEL  # noqa: E402
+
+# ── 기재요령에 직접 명문이 없어 규정 취지로 판단하는 규칙 → 근거 앞에 표시 ──
+NO_EXPLICIT_PREFIX = "[명문 없음·취지 판단]"
+NO_EXPLICIT_RULES = frozenset({"hint_private_edu", "hint_brand", "format_missing_period"})
+for _rid in NO_EXPLICIT_RULES:
+    _src = RULEBOOK[_rid]["source"]
+    if not _src.startswith(NO_EXPLICIT_PREFIX):
+        RULEBOOK[_rid]["source"] = f"{NO_EXPLICIT_PREFIX} {_src}"
+    RULEBOOK[_rid]["explicit"] = False
+
+# ── 판단 기준(decide): 교사가 '유지할지 / 지울지' 정할 때 보는 조건 + 기재요령 쪽수 ──
+_P_COMMON = "기재요령 p.18-19"
+_P_SETEUK = "기재요령 p.118·149"
+_DECIDE: dict[str, str] = {
+    "competition": (
+        "유지 가능: 수업 중 모둠 발표·토론처럼 순위·시상 없는 활동의 과정·역량만 서술 / "
+        "삭제: 교내·외 대회 참여·성적·수상 사실이 드러나면 삭제(교내 수상은 '수상경력' 항목에만) "
+        f"— {_P_COMMON}, {_P_SETEUK}"
+    ),
+    "hint_competition": (
+        "유지 가능: 정규 수업 안 활동이고 선발·순위·시상이 없으면 '수업 활동'으로 표현을 고쳐 유지 / "
+        "삭제: 대회·경연·공모전(이름을 행사·프로그램으로 바꾼 경우 포함)이면 삭제 "
+        f"— {_P_COMMON}"
+    ),
+    "mooc_afterschool": (
+        "유지 가능: 정규 교과 수업 시간에 한 활동이면 유지 / "
+        f"삭제: 방과후학교·K-MOOC·MOOC·KOCW 활동이면 세특에서 삭제 — {_P_SETEUK}"
+    ),
+    "hint_afterschool": (
+        "유지 가능: 정규 교육과정(교과 수업·창체 시간) 안 활동으로 확인되면 유지 / "
+        f"삭제: 방과후학교 강좌로 확인되면 세특에서 삭제 — {_P_SETEUK}"
+    ),
+    "hint_outside": (
+        "유지 가능: 학교 교육계획에 따른 활동이고 기관명 대신 유형('지역 연구기관')으로 쓰면 유지 / "
+        "삭제: 교외 기관·외부 강좌·온라인 강좌 실적이거나 기관명이 드러나면 삭제·일반화 "
+        f"— {_P_COMMON}, {_P_SETEUK}"
+    ),
+    "parent_status": (
+        "유지 가능: 해당 없음(부모·친인척 직업·직장·직위는 암시만으로도 불가) / "
+        f"삭제: 부모·친인척의 직종·직업·직장·직위가 드러나면 삭제 — {_P_COMMON}"
+    ),
+    "hint_parent": (
+        "유지 가능: 일반 통계·수업 주제로 다룬 경우(특정 가정과 무관) / "
+        f"삭제: 학생 가정의 직종·직장·경제 형편이 추정되면 삭제 — {_P_COMMON}"
+    ),
+    "hint_certification": (
+        "유지 가능: 수업 중 형성평가·단원 평가처럼 자격·인증과 무관한 평가 / "
+        "삭제: 자격·인증·급수 시험 참여·합격 서술이면 삭제(자격증 취득상황 항목에만 기재) "
+        f"— {_P_COMMON}"
+    ),
+    "hint_private_edu": (
+        "유지 가능: 교사가 직접 관찰한 학교 안 활동 중심으로 바꾸면 유지 / "
+        "삭제: 학원·교습소·과외 등 사교육 활동이 성장 근거로 쓰였으면 삭제 "
+        "— 명문 규정 없음(기재 원칙: 교사 관찰 근거·사교육 유발 우려 취지)"
+    ),
+    "brand": (
+        "유지 가능: 독서 도서명·저자명 속 상호명(『』《》 표기)은 허용 / "
+        "삭제: 상호명·브랜드·서비스명은 삭제하고 일반명('검색 엔진', '동영상 플랫폼')으로 바꿈 "
+        f"— {_P_COMMON}"
+    ),
+    "hint_brand": (
+        "유지 가능: 일반 범주('검색 서비스', '영상 공유 사이트')로 특정 업체가 드러나지 않으면 유지 / "
+        "삭제: 묘사만으로 특정 업체·서비스가 사실상 특정되면 일반화 "
+        f"— 우회 묘사 명문 없음, 상호명 금지({_P_COMMON}) 취지"
+    ),
+    "hint_genai": (
+        "유지 가능: 학생이 실제 수행한 탐구 과정에서 도구로 쓴 사실을 교사가 관찰한 경우 / "
+        "삭제: AI가 만든 결과물을 학생 성과처럼 서술하거나 관찰 근거가 없으면 삭제 "
+        "— 기재요령 p.19"
+    ),
+}
+for _rid, _txt in _DECIDE.items():
+    RULEBOOK[_rid]["decide"] = _txt
+
+
+def decide_guidance(rule_id: str) -> str:
+    """rule_id의 '유지 가능 / 삭제 조건' 판단 기준 문구(없으면 빈 문자열)."""
+    return (RULEBOOK.get(rule_id) or {}).get("decide", "")
+
+
+def has_explicit_clause(rule_id: str) -> bool:
+    """기재요령 명문 조항에 직접 근거하는 규칙이면 True ([명문 없음·취지 판단] 표시 규칙은 False)."""
+    return rule_id not in NO_EXPLICIT_RULES
+
+
+# ── 심사 기준 9가지 (Gemini 심사 프롬프트와 같은 순서) — 사이드바 '심사 기준 보기'용 ──
+REVIEW_CRITERIA: list[dict] = [
+    {"no": 1, "title": "상업적 명칭·특정 브랜드", "page": "p.18-19"},
+    {"no": 2, "title": "교외상·대회 참여·수상 실적", "page": "p.18-19"},
+    {"no": 3, "title": "특정 대학·기관·강사명(교육관련기관 예외)", "page": "p.18-19"},
+    {"no": 4, "title": "부모 직업·사회경제적 지위 암시", "page": "p.18-19"},
+    {"no": 5, "title": "해외 활동(어학연수·해외 봉사 등)", "page": "p.18-19"},
+    {"no": 6, "title": "논문·출판·지식재산권 실적", "page": "p.18-19"},
+    {"no": 7, "title": "장학생·장학금 관련 내용", "page": "p.18-19"},
+    {"no": 8, "title": "재학 학교 명칭(학교 식별 정보)", "page": "p.18-19"},
+    {
+        "no": 9,
+        "title": "정규 교육과정 밖 실적(자격증·인증시험·청소년단체·영재교육·MOOC·방과후학교·소논문 실적)",
+        "page": "p.18-19 · p.118·149",
+    },
+]
+
+
+def review_criteria_lines() -> list[str]:
+    """REVIEW_CRITERIA를 '1. 제목 (p.18-19)' 형식 줄 목록으로."""
+    return [f"{c['no']}. {c['title']} ({c['page']})" for c in REVIEW_CRITERIA]
+
+
+def review_criteria_markdown() -> str:
+    """사이드바 expander에 그대로 넣을 마크다운(심사 기준 9가지 + 쪽수 기준 안내)."""
+    head = f"**심사 기준 ({len(REVIEW_CRITERIA)}가지)** — {RULES_BASIS_LABEL}"
+    return head + "\n" + "\n".join(review_criteria_lines())
+
 
 def rules_only_severity(rule_id: str, word: str) -> str:
     """규칙 기반 검출 하나의 기본 심각도. rulebook 'definite'에 맞으면 '위반', 아니면 '주의'."""

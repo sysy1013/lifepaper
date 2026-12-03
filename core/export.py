@@ -135,3 +135,21 @@ def neis_paste_report(text: str) -> dict:
         "chars_before": len(original),
         "chars_after": len(clean),
     }
+
+
+def neis_paste_report_batch(items) -> list[dict]:
+    """여러 본문의 neis_paste_report. items: [(이름, 본문)] 또는 [{'name', 'text'|'revised'|'draft'}].
+
+    반환: [{'name', **neis_paste_report(본문)}] — 입력 순서. dict는 revised → draft → text 순으로 본문을 쓴다.
+    """
+    out: list[dict] = []
+    for it in items or []:
+        if isinstance(it, dict):
+            name = str(it.get("name") or "")
+            body = it.get("revised") or it.get("draft") or it.get("text") or ""
+        elif isinstance(it, (list, tuple)) and len(it) >= 2:
+            name, body = str(it[0] or ""), it[1] or ""
+        else:
+            name, body = "", str(it or "")
+        out.append({"name": name, **neis_paste_report(str(body))})
+    return out

@@ -10,7 +10,7 @@ import bisect
 import re
 
 from core.ocr import UNCERTAIN_MARK
-from core.rulebook import RULEBOOK, apply_exceptions, rule_id_for_finding
+from core.rulebook import RULEBOOK, apply_exceptions, decide_guidance, rule_id_for_finding
 from core.rules import (
     HINT_RULE_IDS,
     RULE_PATTERNS,
@@ -101,6 +101,45 @@ def _is_rule_finding(f: dict) -> bool:
     return f.get("source") != _AI_SOURCE and f.get("rule_id") in _RULE_IDS
 
 
+# ── 검출 출처(신뢰도 표시) ──
+SOURCE_RULE = "rule"  # 기계 키(행 'source')
+SOURCE_AI = "ai"
+DETECT_RULE = "규칙"  # 화면 표시(표 '검출' 칸)
+DETECT_AI = "AI 판단"
+_RULE_SOURCE_LABEL = "규칙 기반"
+
+
+def finding_source(f: dict) -> str:
+    """기재금지 검출 하나가 규칙(SOURCE_RULE)인지 AI(SOURCE_AI)인지.
+
+    source='Gemini 심사'면 AI, '규칙 기반'이면 규칙. source가 없으면 규칙 rule_id·사용자 금칙어는
+    규칙, 그 밖(rule_id 없는 Gemini 형식)은 AI로 본다.
+    """
+    src = f.get("source")
+    if src == _AI_SOURCE:
+        return SOURCE_AI
+    if src == _RULE_SOURCE_LABEL:
+        return SOURCE_RULE
+    if f.get("rule_id") in _RULE_IDS or f.get("rule_id") == "custom_word":
+        return SOURCE_RULE
+    if f.get("reason") == "사용자 정의 금칙어":
+        return SOURCE_RULE
+    return SOURCE_AI
+
+
+def verdict_label(row: dict) -> str:
+    """표시용 판정 문구. AI 판단 행은 '기재 불가(AI 판단)'처럼 출처를 붙인다(row['verdict']는 그대로)."""
+    v = row.get("verdict", "")
+    if row.get("source") == SOURCE_AI:
+        return f"{v}({DETECT_AI})"
+    return v
+
+
+def count_ai_rows(rows: list[dict]) -> int:
+    """AI 판단 행 수."""
+    return sum(1 for r in rows if r.get("source") == SOURCE_AI)
+
+
 def _span_positions(text: str, f: dict, word: str, lo: int) -> list[int] | None:
     """검출 결과에 붙은 위치(spans)를 원문 시작 위치 목록으로 바꾼다.
 
@@ -165,7 +204,7 @@ def build_issue_report(
     seen: set[tuple] = set()
 
     def add_row(start, end, subject, category, problem, suggestion, basis, exception, verdict, word, rule_id,
-                judgment=""):
+                judgment="", source=SOURCE_RULE):
         key = (start, end, rule_id, problem)
         if key in seen:
             return
@@ -193,6 +232,10 @@ def build_issue_report(
                 "verdict": verdict,
                 "rule_id": rule_id,
                 "judgment": judgment if verdict == VERDICT_CHECK else "",
+                # 신뢰도 표시(추가 키): 기계 키 source('rule'|'ai'), 화면 표시 detect, 판단 기준
+                "source": source,
+                "detect": DETECT_AI if source == SOURCE_AI else DETECT_RULE,
+                "criteria": decide_guidance(rule_id),
             }
         )
 
@@ -229,6 +272,7 @@ def build_issue_report(
         sugg = " / ".join(s for s in (f.get("suggestion_1"), f.get("suggestion_2")) if s)
         f_subject = f.get("subject") or ""
         judgment = f.get("judgment") or (entry.get("summary", "") if entry.get("judgment") else "")
+        src = finding_source(f)
         lo, hi = 0, len(text)
         if ranges and f_subject:
             for subj, s, e in ranges:
@@ -255,7 +299,7 @@ def build_issue_report(
             )
             if not excluded:
                 add_row(None, None, f_subject, "기재금지", f.get("reason", ""), sugg,
-                        basis, exception, verdict, word, rule_id, judgment)
+                        basis, exception, verdict, word, rule_id, judgment, src)
             continue
         for pos in positions:
             subject = f_subject or _subject_at(ranges, pos)
@@ -265,7 +309,7 @@ def build_issue_report(
             if excluded:
                 continue
             add_row(pos, pos + len(word), subject, "기재금지", f.get("reason", ""),
-                    sugg, basis, exception, verdict, word, rule_id, judgment)
+                    sugg, basis, exception, verdict, word, rule_id, judgment, src)
 
     # 2) 문체·서식·맞춤법·과장 점검 (과목 분리 시 과목 본문별로 점검하고 원문 오프셋으로 환산)
     blocks = [(subj, s, e) for subj, s, e in ranges] if ranges else [("", 0, len(text))]
@@ -311,7 +355,8 @@ def build_issue_report(
             if any(pos < e2 and s2 < end for s2, e2 in local_spelling_spans):
                 continue
             add_row(pos, end, _subject_at(ranges, pos), "맞춤법", problem, correct,
-                    entry["source"], entry["exceptions"], VERDICT_FIX, wrong, "proofread")
+                    entry["source"], entry["exceptions"], VERDICT_FIX, wrong, "proofread",
+                    "", SOURCE_AI)
 
     big = 10**12
     rows.sort(
@@ -345,7 +390,10 @@ def count_judgment_rows(rows: list[dict]) -> int:
     return sum(1 for r in rows if r.get("judgment"))
 
 
-REPORT_COLUMNS = ("줄", "문장", "과목", "구분", "원문", "오류 내용", "수정 제안", "근거", "판정")
+# 기존 9칸 뒤에 '검출'(규칙/AI 판단)·'판단 기준'(유지 가능/삭제 조건)을 덧붙인다.
+REPORT_COLUMNS = (
+    "줄", "문장", "과목", "구분", "원문", "오류 내용", "수정 제안", "근거", "판정", "검출", "판단 기준",
+)
 
 
 def report_table_rows(rows: list[dict]) -> list[dict]:
@@ -356,7 +404,7 @@ def report_table_rows(rows: list[dict]) -> list[dict]:
         if r["exception"]:
             basis = f"{basis} · 예외: {r['exception']}" if basis else f"예외: {r['exception']}"
         problem = r["problem"]
-        verdict = r["verdict"]
+        verdict = verdict_label(r)
         if r.get("judgment"):
             problem = f"{problem} — {JUDGMENT_BADGE}: {r['judgment']}"
             verdict = f"{verdict} · {JUDGMENT_BADGE}"
@@ -371,6 +419,8 @@ def report_table_rows(rows: list[dict]) -> list[dict]:
                 "수정 제안": r["suggestion"],
                 "근거": basis,
                 "판정": verdict,
+                "검출": r.get("detect") or (DETECT_AI if r.get("source") == SOURCE_AI else DETECT_RULE),
+                "판단 기준": r.get("criteria") or decide_guidance(r.get("rule_id", "")),
             }
         )
     return out

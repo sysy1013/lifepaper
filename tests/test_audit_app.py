@@ -8,6 +8,8 @@ import os
 
 import pytest
 
+from core.appkit import MODE_DRAFT
+
 from core import gemini
 from core.rules import neis_bytes
 
@@ -67,8 +69,8 @@ def _captions(at) -> str:
 
 
 def _mode2(at):
-    mode = next(r for r in at.radio if "✍️ 세특 초안 작성" in r.options)
-    mode.set_value("✍️ 세특 초안 작성").run()
+    mode = next(r for r in at.radio if MODE_DRAFT in r.options)
+    mode.set_value(MODE_DRAFT).run()
 
 
 def _ack_all(at):
@@ -99,7 +101,7 @@ def test_single_adjust_bytes_never_exceeds_limit(make_app, monkeypatch):
         assert at.number_input(key="len_b_draft").value == 1500
         assert not any(r.key == "unit_draft" for r in at.radio)
         _ack_all(at)
-        _btn(at, "분량 맞추기").click().run()
+        _btn(at, "목표 분량에 맞게").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -143,7 +145,7 @@ def test_single_adjust_error_is_shown(make_app, monkeypatch):
         at.session_state["draft_text"] = LONG
         at.run()
         _ack_all(at)
-        _btn(at, "분량 맞추기").click().run()
+        _btn(at, "목표 분량에 맞게").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -161,9 +163,9 @@ def test_batch_review_bulk_fit_updates_table_and_textarea(make_app, monkeypatch)
 
     def go(at):
         method = next(
-            r for r in at.radio if any(str(o).startswith("파일 업로드") for o in r.options)
+            r for r in at.radio if any(str(o).startswith("파일 올리기") for o in r.options)
         )
-        method.set_value(next(o for o in method.options if str(o).startswith("파일 업로드"))).run()
+        method.set_value(next(o for o in method.options if str(o).startswith("파일 올리기"))).run()
         at.file_uploader(key="review_files").set_value(
             [
                 ("a.txt", LONG.encode("utf-8"), "text/plain"),
@@ -171,7 +173,7 @@ def test_batch_review_bulk_fit_updates_table_and_textarea(make_app, monkeypatch)
             ]
         ).run()
         _ack_all(at)
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
         _ack_all(at)
         btn = _btn(at, "분량 초과 학생 일괄 맞추기 (1명)")
         assert not btn.disabled
@@ -198,12 +200,12 @@ def test_gate_reason_next_to_disabled_button(make_app):
     at = make_app()
 
     def go(at):
-        method = next(r for r in at.radio if "직접 붙여넣기" in r.options)
-        method.set_value("직접 붙여넣기").run()
+        method = next(r for r in at.radio if "붙여넣기" in r.options)
+        method.set_value("붙여넣기").run()
         at.text_area(key="input_text").input(RISKY).run()
 
     _run(at, go)
-    assert _btn(at, "검토 실행").disabled
+    assert _btn(at, "금지 표현 찾기").disabled
     assert "위험 신호 확인 체크 필요" in _captions(at)
 
 
@@ -215,12 +217,12 @@ def test_no_key_status_and_rules_only_review(make_app, monkeypatch):
     at = make_app(key="")
 
     def go(at):
-        method = next(r for r in at.radio if "직접 붙여넣기" in r.options)
-        method.set_value("직접 붙여넣기").run()
+        method = next(r for r in at.radio if "붙여넣기" in r.options)
+        method.set_value("붙여넣기").run()
         at.text_area(key="input_text").input("TOEIC 900점을 취득함.").run()
         assert "AI 키 없음" in _captions(at)
         _ack_all(at)
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -236,11 +238,11 @@ def test_key_error_status_shown_after_auth_failure(make_app, monkeypatch):
     at = make_app()
 
     def go(at):
-        method = next(r for r in at.radio if "직접 붙여넣기" in r.options)
-        method.set_value("직접 붙여넣기").run()
+        method = next(r for r in at.radio if "붙여넣기" in r.options)
+        method.set_value("붙여넣기").run()
         at.text_area(key="input_text").input("실험 결과를 정리함.").run()
         assert "AI 키 오류" not in _captions(at)
-        _btn(at, "검토 실행").click().run()
+        _btn(at, "금지 표현 찾기").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -263,12 +265,12 @@ def test_self_eval_image_feeds_draft(make_app, monkeypatch):
 
     def go(at):
         _mode2(at)
-        at.radio(key="eval_input_method").set_value("이미지로 올리기 (캡처·사진·스캔)").run()
-        assert _btn(at, "글자 읽기").disabled  # 동의 전
+        at.radio(key="eval_input_method").set_value("이미지로 읽기").run()
+        assert _btn(at, "텍스트로 옮기기").disabled  # 동의 전
         assert "Win+Shift+S" in _captions(at)
         at.checkbox(key="eval_image_consent").check().run()
         at.file_uploader(key="eval_image_files").set_value(("e.png", _png(), "image/png")).run()
-        _btn(at, "글자 읽기").click().run()
+        _btn(at, "텍스트로 옮기기").click().run()
         assert at.text_area(key="eval_image_transcript").value.startswith("자기평가")
         at.text_area(key="eval_image_transcript").input("자기평가: 데이터 분석 탐구를 함. 교사 수정").run()
         at.text_input(key="major").input("통계학과").run()
@@ -277,7 +279,7 @@ def test_self_eval_image_feeds_draft(make_app, monkeypatch):
 
     _run(at, go)
     assert not at.exception
-    assert any("이미지 전사본을 자기평가서로" in str(s.value) for s in at.success)
+    assert any("읽어 낸 글을 자기평가서로" in str(s.value) for s in at.success)
     assert "교사 수정" in seen["self_eval"]  # 편집한 전사본이 초안 경로로 간다
     assert at.session_state["draft_text"]
     # 모두 지우기로 이미지 관련 세션 키가 사라진다.
@@ -295,14 +297,14 @@ def test_self_eval_image_transcribe_failure(make_app, monkeypatch):
 
     def go(at):
         _mode2(at)
-        at.radio(key="eval_input_method").set_value("이미지로 올리기 (캡처·사진·스캔)").run()
+        at.radio(key="eval_input_method").set_value("이미지로 읽기").run()
         at.checkbox(key="eval_image_consent").check().run()
         at.file_uploader(key="eval_image_files").set_value(("e.png", _png(), "image/png")).run()
-        _btn(at, "글자 읽기").click().run()
+        _btn(at, "텍스트로 옮기기").click().run()
 
     _run(at, go)
     assert not at.exception
-    assert any("Gemini API 호출 실패" in str(e.value) for e in at.error)
+    assert any("AI 응답을 받지 못했어요" in str(e.value) for e in at.error)
     assert "eval_image_transcript" not in at.session_state.filtered_state
 
 
@@ -319,7 +321,7 @@ def test_activity_image_summary(make_app, monkeypatch):
 
     def go(at):
         _mode2(at)
-        at.radio(key="activity_input_method").set_value("이미지로 올리기 (캡처·사진·스캔)").run()
+        at.radio(key="activity_input_method").set_value("이미지로 읽기").run()
         assert _btn(at, "요약 만들기").disabled
         at.checkbox(key="act_image_consent").check().run()
         at.file_uploader(key="act_image_files").set_value(("r.png", _png(), "image/png")).run()

@@ -7,6 +7,8 @@ import os
 
 import pytest
 
+from core.appkit import MODE_DRAFT
+
 from core import gemini
 from core.activities import CLUB_TYPE_SELF, CLUB_TYPE_SPORTS, SECTIONS, get_section
 from core.rules import NEIS_LIMITS, normalize_neis_item
@@ -55,12 +57,12 @@ def _run(at, fn):
 
 
 def _mode2(at):
-    mode = next(r for r in at.radio if "✍️ 세특 초안 작성" in r.options)
-    mode.set_value("✍️ 세특 초안 작성").run()
+    mode = next(r for r in at.radio if MODE_DRAFT in r.options)
+    mode.set_value(MODE_DRAFT).run()
 
 
 def _mode1(at):
-    mode = next(r for r in at.radio if "✍️ 세특 초안 작성" in r.options)
+    mode = next(r for r in at.radio if MODE_DRAFT in r.options)
     mode.set_value("🔍 기재 금지 표현 검토").run()
 
 

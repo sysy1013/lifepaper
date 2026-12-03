@@ -448,16 +448,66 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
     return result
 
 
+def _norm_word(w) -> str:
+    return unicodedata.normalize("NFC", str(w or "")).strip()
+
+
+def filter_auto_words(words, exclude) -> list[str]:
+    """자동 탐지 결과에서 교사가 '마스킹 안 함'으로 고른 표현을 뺀다 (NFC·앞뒤 공백 무시, 순서 유지)."""
+    ex = {_norm_word(e) for e in (exclude or ()) if _norm_word(e)}
+    return [w for w in (words or []) if _norm_word(w) and _norm_word(w) not in ex]
+
+
+# 명단·파일명에서 이름이 아닌 흔한 한글 토막
+_ROSTER_STOP = frozenset(
+    {
+        "학생", "학년", "수정본", "원문", "세특", "검토", "결과", "초안", "생기부", "명단", "파일",
+        "자율", "자치", "동아리", "진로", "행특", "행동특성", "종합의견", "창체", "과목", "교과",
+        "국어", "수학", "영어", "과학", "사회", "한국사", "체육", "음악", "미술", "기술", "가정",
+        "정보", "물리", "화학", "생명", "지구", "윤리", "지리", "역사", "경제", "정치", "최종",
+        "복사본", "사본", "새파일", "제출", "보고서", "번호", "이름", "성명", "비공개",
+    }
+)
+_ROSTER_NAME_RE = re.compile(r"(?<![가-힣])[가-힣]{2,4}(?![가-힣])")
+
+
+def register_roster_names(names) -> list[str]:
+    """명단·파일명에서 항상 마스킹할 이름을 뽑는다.
+
+    각 항목은 '김철수', '10203 김철수', '3반_김철수_세특.txt', 'C:/x/김철수.hwp' 형식 모두 가능.
+    경로·확장자를 떼고 NFC 정규화한 뒤 경계가 분명한 한글 2~4자 토막만 이름으로 본다.
+    흔한 낱말(학생·수정본·과목명 등)·토큰 문법('비공개')은 제외하고, 중복 없이 입력 순서로 돌려준다.
+    """
+    out: list[str] = []
+    for raw in names or []:
+        s = unicodedata.normalize("NFC", str(raw or ""))
+        s = re.split(r"[\\/]", s)[-1]
+        s = re.sub(r"\.[A-Za-z0-9]{1,6}$", "", s)
+        for m in _ROSTER_NAME_RE.finditer(s):
+            w = m.group(0)
+            if w in _ROSTER_STOP or w in _NAME_STOPWORDS or _is_token_fragment(w):
+                continue
+            if w not in out:
+                out.append(w)
+    return out
+
+
 def extend_mask_map(
     texts: list[str],
     base_map: list[tuple[str, str]],
     enabled: bool = True,
+    exclude=None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """base_map에 자동 탐지 항목을 덧붙인 확장 맵과, 새로 추가된 표현 목록을 반환한다."""
+    """base_map에 자동 탐지 항목을 덧붙인 확장 맵과, 새로 추가된 표현 목록을 반환한다.
+
+    exclude: 자동 탐지에서 빼라고 교사가 고른 표현(생략 시 기존 동작과 같음).
+    """
     if not enabled:
         return base_map, []
     existing = [w for w, _ in base_map]
     detected = detect_pii(texts, existing=existing)
+    if exclude:
+        detected = filter_auto_words(detected, exclude)
     if not detected:
         return base_map, []
     # base_map이 이미 쓰고 있는 토큰 번호 뒤를 이어서 부여한다 (번호 충돌 방지).
