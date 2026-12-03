@@ -529,3 +529,168 @@ def filter_batch_rows(rows, mode: str) -> list[dict]:
             or (r.get("proofread_count") or 0) > 0
         ]
     return rows
+
+
+# ──────────────────────────────────────────────
+# 일괄 작업 도우미 2 (재시도 대상 · 초안→검토 · 학생 이동 · 내보내기)
+# ──────────────────────────────────────────────
+BATCH_DETAIL_PAGE = 20  # 학생별 상세를 한 번에 그리는 최대 수('더 보기'로 늘림)
+
+
+def review_retry_indices(batch) -> list[int]:
+    """일괄 검토에서 다시 시도할 항목 번호.
+
+    오류(파일 읽기 실패·빈 파일) 없이 AI 문맥 검사만 실패(ai_ok=False, 규칙 기반 결과만)했고
+    본문이 있는 항목. 파일 오류는 다시 해도 같으므로 제외한다.
+    """
+    out: list[int] = []
+    for i, b in enumerate(batch or []):
+        if not isinstance(b, dict) or b.get("error"):
+            continue
+        if b.get("ai_ok", True) is False and str(b.get("text") or "").strip():
+            out.append(i)
+    return out
+
+
+def draft_retry_indices(batch, inputs) -> list[int]:
+    """일괄 초안에서 다시 시도할 항목 번호: 실패 항목 중 원래 입력에 읽기 오류가 없는 것."""
+    inputs = list(inputs or [])
+    out: list[int] = []
+    for i in failed_indices(batch):
+        if i >= len(inputs):
+            continue
+        entry = inputs[i]
+        err = entry[2] if isinstance(entry, (list, tuple)) and len(entry) > 2 else ""
+        if not err:
+            out.append(i)
+    return out
+
+
+def drafts_to_review_inputs(batch) -> list[tuple[str, str, str, str]]:
+    """성공한 일괄 초안 → 일괄 검토 입력 (이름, 초안, '', 학생별 진로)."""
+    out: list[tuple[str, str, str, str]] = []
+    for b in batch or []:
+        if not isinstance(b, dict) or b.get("error"):
+            continue
+        draft = str(b.get("draft") or "")
+        if not draft.strip():
+            continue
+        out.append((str(b.get("name") or ""), draft, "", str(b.get("row_major") or "")))
+    return out
+
+
+def nav_step(options, current, delta: int):
+    """학생 이동: options에서 current 기준 delta만큼 옮긴 값(양 끝에서 멈춤). 없으면 첫 값."""
+    opts = list(options or [])
+    if not opts:
+        return None
+    if current not in opts:
+        return opts[0]
+    i = opts.index(current) + int(delta)
+    return opts[max(0, min(len(opts) - 1, i))]
+
+
+def visible_detail_names(names, selected, limit: int = BATCH_DETAIL_PAGE) -> list[str]:
+    """상세를 그릴 이름: 앞쪽 limit명 + (범위 밖이면) 선택된 학생."""
+    names = list(names or [])
+    lim = max(1, int(limit or BATCH_DETAIL_PAGE))
+    out = names[:lim]
+    if selected in names and selected not in out:
+        out.append(selected)
+    return out
+
+
+def merge_mask_words(base, extra) -> list[str]:
+    """마스킹 단어 목록 합치기 (앞뒤 공백 제거·빈 값 제외·중복 없이 순서 유지)."""
+    out: list[str] = []
+    for w in list(base or []) + list(extra or []):
+        s = str(w or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def draft_export_rows(batch) -> list[dict]:
+    """일괄 초안 → 내보내기 공용 행 {name, text, revised, error} (초안을 revised 자리에)."""
+    rows: list[dict] = []
+    for b in batch or []:
+        if not isinstance(b, dict):
+            continue
+        draft = str(b.get("draft") or "")
+        rows.append(
+            {
+                "name": str(b.get("name") or ""),
+                "text": draft,
+                "revised": draft,
+                "error": str(b.get("error") or ""),
+            }
+        )
+    return rows
+
+
+NEIS_SHEET = "나이스 입력"
+_NEIS_COLS = ["이름", "내용", "글자 수", "NEIS 바이트", "제한 초과"]
+
+
+def build_draft_neis_workbook(batch, neis_limit: int = 0, use_bytes: bool = True) -> bytes:
+    """일괄 초안 → 나이스 입력용 엑셀(수식 무력화). 실패 항목 제외.
+
+    use_bytes면 core.formatting.build_neis_workbook(바이트 한도 = 제한×3) 그대로,
+    글자 수 기준이면 같은 열 구성으로 '제한 초과'만 글자 수로 판정한다.
+    """
+    from core.formatting import build_neis_workbook, safe_xlsx_bytes
+    from core.rules import neis_bytes
+
+    rows = draft_export_rows(batch)
+    lim = int(neis_limit or 0)
+    if use_bytes or not lim:
+        return build_neis_workbook(rows, lim)
+    import pandas as pd
+
+    recs = []
+    for r in rows:
+        if r["error"]:
+            continue
+        c = r["revised"]
+        recs.append(
+            {
+                "이름": r["name"],
+                "내용": c,
+                "글자 수": len(c),
+                "NEIS 바이트": neis_bytes(c),
+                "제한 초과": "초과" if len(c) > lim else "이내",
+            }
+        )
+    return safe_xlsx_bytes(pd.DataFrame(recs, columns=_NEIS_COLS), NEIS_SHEET)
+
+
+DRAFT_ROUNDTRIP_LABEL = "세특 초안"
+
+
+def build_eval_roundtrip(df, batch, name_col, content_cols, notes_col=None):
+    """엑셀 자기평가서 원본 오른쪽에 초안 / NEIS 바이트 / 상태 열을 붙인 사본.
+
+    행 순서·빈 행·다른 열은 그대로 둔다. 행↔초안 대응은 parse_eval_table_with_notes와 같은
+    규칙(이름·내용 기준 포함 여부, 중복 이름 순번)을 core.formatting.build_roster_roundtrip에 맡긴다.
+    내보낼 때는 safe_xlsx_bytes를 거친다.
+    """
+    from core.formatting import build_roster_roundtrip
+    from core.parsing import eval_row_source
+
+    tmp = df.copy()
+    src = "__lp_src__"
+    while src in tmp.columns:
+        src += "_"
+    tmp[src] = [eval_row_source(row, content_cols, notes_col) for _, row in tmp.iterrows()]
+    out = build_roster_roundtrip(tmp, draft_export_rows(batch), src, name_col)
+    out = out.drop(columns=[src])
+    added = list(out.columns[-3:])
+    label = DRAFT_ROUNDTRIP_LABEL
+    while label in out.columns and label != added[0]:
+        label += " (생성)"
+    out = out.rename(columns={added[0]: label})
+    status = added[2]
+    out[status] = [
+        "초안 생성" if v in ("수정됨", "변경 없음") else v for v in out[status].tolist()
+    ]
+    return out

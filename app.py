@@ -67,13 +67,36 @@ _refresh_core_modules_on_cloud()
 from core.formatting import (
     build_batch_workbook,
     build_neis_workbook,
+    build_roster_roundtrip,
     build_student_report,
     findings_to_df,
     highlight_text,
     safe_csv_bytes,
+    safe_xlsx_bytes,
 )
 from core.export import build_student_bundle as build_zip  # ZIP 엔트리명은 safe_zip_names로 정리
-from core.export import safe_zip_name
+from core.export import neis_paste_report, safe_zip_name
+from core.insights import (
+    find_near_duplicate_sentences,
+    repeated_endings_chart_data,
+    uncovered_observations,
+)
+from core.appkit import (
+    BATCH_DETAIL_PAGE,
+    BATCH_FILTER_ALL,
+    BATCH_FILTER_MODES,
+    batch_summary_rows,
+    build_draft_neis_workbook,
+    build_eval_roundtrip,
+    draft_retry_indices,
+    drafts_to_review_inputs,
+    filter_batch_rows,
+    merge_mask_words,
+    merge_retry_results,
+    nav_step,
+    review_retry_indices,
+    visible_detail_names,
+)
 from core.appkit import (
     AUTH_SETUP_ERROR,
     DRAFT_EDIT_LABEL,
@@ -140,6 +163,7 @@ from core.masking import (
     build_mask_map,
     extend_mask_map,
     mask_findings,
+    register_roster_names,
     remove_mask,
     remove_mask_deep,
     suggest_mask_candidates,
@@ -148,9 +172,11 @@ from core.parsing import (
     build_eval_template,
     file_stem,
     guess_major_column,
+    guess_notes_column,
     guess_roster_columns,
     ocr_available,
     parse_eval_table,
+    parse_eval_table_with_notes,
     parse_roster_table,
     read_uploaded_file,
     split_by_subject,
@@ -531,6 +557,7 @@ def render_replace_control(state_key: str, field: str, widget_key: str) -> None:
 
 # 표(명렬표·엑셀 자기평가서)에서 학생별 희망 진로 열을 고르는 UI 문구
 NO_MAJOR_COL = "(사용 안 함)"
+NO_NOTES_COL = "(사용 안 함)"
 MAJOR_COL_HINT = (
     "학생마다 진로가 다르면 이 열을 지정하세요. "
     "비워 두면 사이드바의 진로가 모든 학생에게 적용됩니다."
@@ -585,7 +612,7 @@ def render_batch_abort_note() -> None:
 
 def reset_review_state() -> None:
     """새 검토 실행 전: 이전 결과·후처리·되돌리기 스택을 지운다(다른 학생 결과가 새지 않게)."""
-    for k in ("review_result", "revised_text", "quality_review", "batch_review"):
+    for k in ("review_result", "revised_text", "quality_review", "batch_review", "batch_review_src"):
         st.session_state.pop(k, None)
     for k in [k for k in st.session_state.keys() if isinstance(k, str)]:
         if k.startswith("proofread_review"):
@@ -724,8 +751,21 @@ def render_ai_failure_notice(message: str, names: list[str] | None = None) -> No
     st.caption(f"🤖 {AI_FAIL_CAPTION}")
 
 
-def render_style_warnings(text: str) -> None:
-    """문체 점검 결과를 표시한다."""
+def render_ending_chart(text: str) -> None:
+    """종결 어미 분포 막대그래프 (API 호출 없음). 문장이 2개 미만이면 생략."""
+    try:
+        data = memo("endings_chart", text, lambda: repeated_endings_chart_data(text))
+    except Exception:
+        return
+    rows = data.get("ending_rows") or []
+    if len(data.get("lengths") or []) < 2 or not rows:
+        return
+    st.caption("📊 종결 어미 분포 — 한 어미가 몰리면 문장이 단조롭게 읽힙니다.")
+    st.bar_chart(pd.DataFrame(rows).set_index("어미"), height=180)
+
+
+def render_style_warnings(text: str, chart: bool = False) -> None:
+    """문체 점검 결과를 표시한다. chart면 종결 어미 분포 그래프를 같은 펼침에 함께 보인다."""
     warnings = style_check_cached(text)
     if warnings:
         # 한 묶음(펼침) + 글머리표. 3건 이상이면 접어 두어 위반 결과를 가리지 않는다.
@@ -733,8 +773,13 @@ def render_style_warnings(text: str) -> None:
             f"📝 문체·표현 점검 — 권장 사항 {len(warnings)}건", expanded=len(warnings) < 3
         ):
             st.markdown("\n".join(f"- {defang_md(w)}" for w in warnings))
+            if chart:
+                render_ending_chart(text)
     else:
         st.caption("📝 문체·표현 점검: 특이사항 없음 (개조식 어미·상투 표현 기준)")
+        if chart:
+            with st.expander("📊 종결 어미 분포", expanded=False):
+                render_ending_chart(text)
 
 
 # ──────────────────────────────────────────────
@@ -1235,6 +1280,44 @@ def render_similarity_section(items: list[tuple[str, str]], key: str) -> None:
                 return
     render_similarity_check(items)
     render_shared_sentence_check(items)
+    render_near_duplicate_sentences(items)
+
+
+NEAR_DUP_SHOW_MAX = 50
+
+
+def render_near_duplicate_sentences(items: list[tuple[str, str]]) -> None:
+    """학생 사이의 '거의 같은' 문장(글자 3-gram 유사도) 표. API 호출 없음."""
+    if len(items) < 2:
+        return
+    pairs = memo(
+        "near_dup_sentences",
+        [list(x) for x in items],
+        lambda: find_near_duplicate_sentences(items),
+    )
+    st.markdown("**🧩 학생 간 거의 같은 문장 (문장 단위)**")
+    if not pairs:
+        st.success("✅ 학생 사이에 거의 같은 문장이 없습니다.")
+        return
+    st.warning(f"⚠️ 거의 같은 문장 **{len(pairs)}쌍** — 표현을 학생별로 바꿔 주세요.")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "학생 A": p["a"],
+                    "문장 A": p["sentence_a"],
+                    "학생 B": p["b"],
+                    "문장 B": p["sentence_b"],
+                    "유사도": f"{p['score'] * 100:.0f}%",
+                }
+                for p in pairs[:NEAR_DUP_SHOW_MAX]
+            ]
+        ),
+        width="stretch",
+        hide_index=True,
+    )
+    if len(pairs) > NEAR_DUP_SHOW_MAX:
+        st.caption(f"유사도가 높은 {NEAR_DUP_SHOW_MAX}쌍만 표시합니다.")
 
 
 # ──────────────────────────────────────────────
@@ -2505,7 +2588,15 @@ with st.sidebar:
     )
     if not auto_mask:
         st.caption("⚠️ 자동 마스킹 꺼짐 — AI로 보낼 때마다 확인 체크를 받습니다.")
-    mask_map = build_mask_map(parse_custom_words(mask_words_raw))
+    # 올린 명렬표·파일명에서 뽑은 학생 이름은 자동 탐지 여부와 상관없이 항상 가린다.
+    _roster_names = [
+        w for w in (st.session_state.get("_roster_mask_names") or []) if isinstance(w, str)
+    ]
+    mask_map = build_mask_map(
+        merge_mask_words(parse_custom_words(mask_words_raw), _roster_names)
+    )
+    if _roster_names:
+        st.caption(f"🛡️ 올린 명단·파일명의 학생 이름 {len(_roster_names)}개는 항상 가립니다.")
 
     render_side_label("학생")
     major = st.text_input(
@@ -2673,19 +2764,75 @@ def masked_ctx(texts: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
     """
     auto = st.session_state.get("auto_mask", True)
     texts = [t or "" for t in texts]
+    exclude = mask_exclude_words()
     # 같은 본문·마스킹 목록이면 rerun마다 다시 탐지하지 않는다(세션 메모).
     out = memo(
         "masked_ctx",
-        (texts, [list(p) for p in mask_map], bool(auto)),
-        lambda: extend_mask_map(texts, mask_map, auto),
+        (texts, [list(p) for p in mask_map], bool(auto), sorted(exclude)),
+        lambda: extend_mask_map(texts, mask_map, auto, exclude=exclude or None),
     )
     return list(out[0]), list(out[1])
 
 
+# 자동 마스킹에서 교사가 뺀 표현(오탐). 등록 단어·명단 이름에는 적용되지 않는다.
+MASK_EXCLUDE_KEY = "mask_exclude"
+MASK_EXCLUDE_PICK_KEY = "mask_exclude_pick"
+ROSTER_NAMES_KEY = "_roster_mask_names"
+ROSTER_NAMES_MAX = 500
+# 한 실행에서 제외 선택 위젯은 한 번만 그린다(같은 key 중복 방지). 스크립트가 매 실행 새로 돈다.
+_MASK_UI = {"shown": False}
+
+
+def mask_exclude_words() -> list[str]:
+    return [w for w in (st.session_state.get(MASK_EXCLUDE_KEY) or []) if isinstance(w, str)]
+
+
+def _on_mask_exclude() -> None:
+    st.session_state[MASK_EXCLUDE_KEY] = list(st.session_state.get(MASK_EXCLUDE_PICK_KEY) or [])
+
+
 def render_auto_mask_note(auto_words: list[str]) -> None:
-    """이번 작업에서 자동 마스킹된 표현을 교사가 확인할 수 있도록 표시한다."""
+    """이번 작업에서 자동 마스킹된 표현을 교사가 확인하고, 오탐은 제외할 수 있게 한다."""
     if auto_words:
         st.caption("🛡️ 자동 마스킹 적용: " + ", ".join(auto_words))
+    exclude = mask_exclude_words()
+    if (auto_words or exclude) and not _MASK_UI["shown"]:
+        _MASK_UI["shown"] = True
+        options = list(dict.fromkeys(list(auto_words or []) + exclude))
+        # 위젯 생성 전에 저장된 제외 목록을 값으로 맞춘다(옵션이 바뀌어도 선택 유지).
+        st.session_state[MASK_EXCLUDE_PICK_KEY] = [w for w in exclude if w in options]
+        st.multiselect(
+            "마스킹에서 제외할 단어",
+            options,
+            key=MASK_EXCLUDE_PICK_KEY,
+            on_change=_on_mask_exclude,
+            help="자동 탐지가 이름이 아닌 낱말을 잘못 가렸을 때만 고르세요. 고른 표현은 가리지 않고 "
+            "그대로 전송되며, 위험 신호가 있으면 전송 전 확인을 받습니다. 사이드바 등록 단어·"
+            "올린 명단의 학생 이름은 제외되지 않습니다.",
+        )
+
+
+def register_known_names(names) -> None:
+    """명렬표 이름·업로드 파일명에서 학생 이름을 뽑아 이 세션의 마스킹 목록에 항상 넣는다.
+
+    중복 없이 합치고, 이번 실행의 마스킹 맵(mask_map)도 바로 갱신해 같은 실행의 게이트·전송에 적용한다.
+    """
+    global mask_map
+    try:
+        found = register_roster_names(list(names or []))
+    except Exception:
+        return
+    if not found:
+        return
+    cur = [w for w in (st.session_state.get(ROSTER_NAMES_KEY) or []) if isinstance(w, str)]
+    new = [w for w in found if w not in cur]
+    if new:
+        cur = (cur + new)[-ROSTER_NAMES_MAX:]
+        st.session_state[ROSTER_NAMES_KEY] = cur
+    words = [w for w, _ in mask_map]
+    if all(w in words for w in cur):
+        return
+    mask_map = build_mask_map(merge_mask_words(parse_custom_words(mask_words_raw), cur))
 
 
 AUTO_MASK_OFF_WARNING = (
@@ -2985,6 +3132,21 @@ def eval_entries_cached(df, name_col, content_cols, major_col) -> list:
         "eval_entries",
         (_df_sig(df), str(name_col), [str(c) for c in content_cols or []], str(major_col)),
         lambda: parse_eval_table(df, name_col, content_cols, major_col),
+    )
+
+
+def eval_entries_notes_cached(df, name_col, content_cols, major_col, notes_col) -> list:
+    """parse_eval_table_with_notes 결과 세션 메모 — (이름, 자기평가, 진로, 관찰 메모)."""
+    return memo(
+        "eval_entries_notes",
+        (
+            _df_sig(df),
+            str(name_col),
+            [str(c) for c in content_cols or []],
+            str(major_col),
+            str(notes_col),
+        ),
+        lambda: parse_eval_table_with_notes(df, name_col, content_cols, major_col, notes_col),
     )
 
 
@@ -3488,6 +3650,387 @@ def _fill_review_example() -> None:
     st.session_state["input_text"] = REVIEW_EXAMPLE_TEXT
 
 
+# ──────────────────────────────────────────────
+# 일괄 결과 공용: 요약표·필터·학생 이동 / 실패만 재시도 / 초안 → 검토 넘기기
+# ──────────────────────────────────────────────
+RETRY_FAILED_LABEL = "🔁 실패 {n}명만 다시 시도"
+DRAFT_TO_REVIEW_LABEL = "🔍 이 초안들 한 번에 검토하기"
+PENDING_DRAFT_REVIEW_KEY = "_pending_draft_review"
+DRAFT_REVIEW_NOTICE_KEY = "_draft_review_notice"
+
+
+def _nav_move(nav_key: str, names: list[str], delta: int) -> None:
+    """이전/다음 on_click: 선택 학생을 옮기고 그 학생 상세를 펼친다."""
+    st.session_state[nav_key] = nav_step(names, st.session_state.get(nav_key), delta)
+    st.session_state[f"{nav_key}__open"] = True
+
+
+def _nav_touch(nav_key: str) -> None:
+    st.session_state[f"{nav_key}__open"] = True
+
+
+def _more_details(limit_key: str, limit: int) -> None:
+    st.session_state[limit_key] = int(limit) + BATCH_DETAIL_PAGE
+
+
+def render_batch_navigator(rows_src: list[dict], kind: str) -> tuple[list[str], str | None]:
+    """일괄 결과 요약표(이름/분량/초과/위험/품질/오탈자) + 보기 필터 + 학생 이동.
+
+    반환: (상세를 그릴 학생 이름 목록, 펼칠 학생 이름 또는 None). 상세는 필터에 맞는 학생만,
+    한 번에 BATCH_DETAIL_PAGE명까지 그린다(render_more_details로 더 보기).
+    """
+    rows = batch_summary_rows(rows_src, neis_limit, use_bytes)
+    if not rows:
+        return [], None
+    fkey = f"bfilter_{kind}"
+    if st.session_state.get(fkey) not in BATCH_FILTER_MODES:
+        st.session_state[fkey] = BATCH_FILTER_ALL
+    view = st.segmented_control("결과 보기", list(BATCH_FILTER_MODES), key=fkey) or BATCH_FILTER_ALL
+    shown = filter_batch_rows(rows, view)
+    unit = "B" if use_bytes else "자"
+    if shown:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "이름": r["name"],
+                        f"분량({unit})": r["length"],
+                        "초과": "🚨 초과" if r["over_limit"] else "",
+                        "위험": r["risk_count"],
+                        "품질": r["quality"],
+                        "오탈자": r["proofread_count"],
+                        "상태": f"실패: {r['error']}" if r["error"] else "완료",
+                    }
+                    for r in shown
+                ]
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+    st.caption(
+        f"{len(shown)}/{len(rows)}명 표시 · 위험 = 기재 금지 검출 수 · 품질·오탈자는 일괄 진단을 실행하면 채워집니다."
+    )
+    names = [r["name"] for r in shown if not r["error"]]
+    if not names:
+        st.caption("조건에 맞는 학생이 없습니다.")
+        return [], None
+    nkey = f"bnav_{kind}"
+    if st.session_state.get(nkey) not in names:
+        st.session_state[nkey] = names[0]
+    c_sel, c_prev, c_next = st.columns([4, 1, 1], vertical_alignment="bottom")
+    selected = c_sel.selectbox(
+        "학생으로 이동", names, key=nkey, on_change=_nav_touch, args=(nkey,)
+    )
+    pos = names.index(selected) if selected in names else 0
+    c_prev.button(
+        "◀ 이전", key=f"bprev_{kind}", width="stretch", disabled=pos <= 0,
+        on_click=_nav_move, args=(nkey, names, -1),
+    )
+    c_next.button(
+        "다음 ▶", key=f"bnext_{kind}", width="stretch", disabled=pos >= len(names) - 1,
+        on_click=_nav_move, args=(nkey, names, 1),
+    )
+    limit = int(st.session_state.get(f"bmore_{kind}") or BATCH_DETAIL_PAGE)
+    visible = visible_detail_names(names, selected, limit)
+    st.session_state[f"_bnames_{kind}"] = names
+    opened = selected if st.session_state.get(f"{nkey}__open") else None
+    return visible, opened
+
+
+def render_more_details(kind: str) -> None:
+    """상세 펼침 '더 보기' 버튼(필터에 맞는 학생이 한 번에 그린 수보다 많을 때)."""
+    names = st.session_state.get(f"_bnames_{kind}") or []
+    limit_key = f"bmore_{kind}"
+    limit = int(st.session_state.get(limit_key) or BATCH_DETAIL_PAGE)
+    if len(names) > limit:
+        st.button(
+            f"더 보기 ({limit}/{len(names)}명 표시 중)",
+            key=f"bmore_btn_{kind}",
+            on_click=_more_details,
+            args=(limit_key, limit),
+        )
+
+
+def render_review_retry(batch: list[dict]) -> None:
+    """일괄 검토: AI 검사가 실패한 학생만 다시 검토한다(성공 결과·후처리는 그대로)."""
+    idxs = review_retry_indices(batch)
+    if not idxs:
+        return
+    items = [batch[i] for i in idxs]
+    texts = (
+        [b["text"] for b in items]
+        + [b.get("row_major") or "" for b in items if b.get("row_major")]
+        + [major]
+    )
+    retry_map, _ = masked_ctx(texts)
+    retry_ok = render_risk_gate(texts, "risk_ack_retry_review", retry_map)
+    if st.button(
+        RETRY_FAILED_LABEL.format(n=len(idxs)),
+        key="retry_failed_review",
+        width="stretch",
+        disabled=not retry_ok,
+    ):
+        if not api_key.strip():
+            st.warning(f"⚠️ {AI_OFF_MESSAGE}")
+            return
+        inputs = [(b["name"], b["text"], "", b.get("row_major") or "") for b in items]
+        outs = run_batch_review_pipeline(inputs, major, api_key, custom_words, retry_map)
+        st.session_state["batch_review"] = merge_retry_results(
+            st.session_state.get("batch_review") or batch, dict(zip(idxs, outs))
+        )
+        fixed = sum(1 for o in outs if isinstance(o, dict) and o.get("ai_ok", True))
+        record_history(f"일괄 검토 실패 재시도 {fixed}/{len(idxs)}명", "")
+        st.rerun()
+
+
+def run_pending_draft_review() -> None:
+    """'이 초안들 한 번에 검토하기'(on_click으로 모드 전환)가 남긴 요청을 검토 모드에서 실행한다.
+
+    일괄 검토와 같은 경로: 확장 마스킹 맵 → (초안 화면에서 통과한) 전송 게이트 재확인 → 병렬 검토.
+    """
+    pending = st.session_state.pop(PENDING_DRAFT_REVIEW_KEY, None)
+    if not pending:
+        return
+    inputs = [tuple(x) for x in pending.get("inputs") or []]
+    if not inputs:
+        return
+    texts = [t for _, t, _, _ in inputs] + [m for _, _, _, m in inputs if m] + [major]
+    batch_map, _ = masked_ctx(texts)
+    # 초안 화면의 게이트가 막혔다면(위험 신호 미확인·자동 마스킹 꺼짐) 실행하지 않는다.
+    words = [w for w, _ in batch_map]
+    risky = any(
+        scan_identifying_risks(apply_mask(t, batch_map), words) for t in texts if t and t.strip()
+    )
+    auto_off = not st.session_state.get("auto_mask", True)
+    if (risky or auto_off) and not pending.get("ack"):
+        st.warning("⚠️ 전송 전 위험 신호 확인이 필요합니다. 초안 화면에서 확인 후 다시 눌러 주세요.")
+        return
+    reset_review_state()
+    st.session_state["batch_review"] = run_batch_review_pipeline(
+        inputs, major, api_key, custom_words, batch_map
+    )
+    st.session_state[DRAFT_REVIEW_NOTICE_KEY] = (
+        f"✍️ 일괄 초안 {len(inputs)}건을 검토 모드로 넘겨 금지 표현을 검사했습니다. "
+        "초안 화면의 결과는 그대로 남아 있습니다."
+    )
+    record_history(f"일괄 초안 → 일괄 검토 {len(inputs)}건", "")
+
+
+def batch_draft_texts(ctx: dict, idxs: list[int] | None = None) -> list[str]:
+    """일괄 초안 전송 텍스트(마스킹 맵·게이트용): 공통 입력 + (idxs 학생의) 자기평가·진로·관찰 메모."""
+    inputs = list(ctx.get("inputs") or [])
+    notes = list(ctx.get("notes") or [])
+    picks = range(len(inputs)) if idxs is None else [i for i in idxs if i < len(inputs)]
+    texts = [ctx.get("performance") or "", ctx.get("subject") or "", ctx.get("major") or ""]
+    for i in picks:
+        _n, t, _e, m = inputs[i]
+        texts.append(t or "")
+        if m:
+            texts.append(m)
+        if i < len(notes) and notes[i]:
+            texts.append(notes[i])
+    return texts + list(ctx.get("style_examples") or [])
+
+
+def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
+    """일괄 초안 작업 job(idx) — 최초 생성과 '실패만 다시 시도'가 같은 경로(마스킹·복원)를 쓴다.
+
+    idx는 ctx['inputs'] 번호. 학생별 관찰 메모는 마스킹해 observations로 넘긴다.
+    """
+    inputs = list(ctx.get("inputs") or [])
+    notes = list(ctx.get("notes") or [])
+    base_major = ctx.get("major") or ""
+    masked_performance = apply_mask(ctx.get("performance") or "", bmap)
+    masked_style_examples = [apply_mask(x, bmap) for x in ctx.get("style_examples") or []]
+    masked_subject = apply_mask(ctx.get("subject") or "", bmap)
+    masked_major = apply_mask(base_major, bmap)
+    limit = ctx.get("limit") or 0
+    key_ = api_key
+    words_ = custom_words
+
+    def job(idx: int) -> dict:
+        stem, eval_text, err, row_major = inputs[idx]
+        note = notes[idx] if idx < len(notes) else ""
+        row_major = (row_major or "").strip()
+        # 학생별 진로가 있으면 그것을, 없으면 사이드바 진로를 쓴다.
+        eff_major = row_major or base_major
+        base = {"name": stem, "major": eff_major, "row_major": row_major, "notes": note}
+        if err:
+            return {**base, "draft": "", "error": err}
+        try:
+            draft = generate_draft_with_gemini(
+                masked_subject,
+                apply_mask(eff_major, bmap) if row_major else masked_major,
+                masked_performance,
+                apply_mask(eval_text, bmap),
+                ctx.get("target_len") or 500,
+                key_,
+                style_examples=masked_style_examples,
+                category=ctx.get("category") or "세특",
+                observations=apply_mask(note, bmap),
+            )
+            # 같은 작업 스레드에서 자동 'AI 티 줄이기'(대상일 때만 1회, 검증 실패 시 원문 유지)
+            pol = auto_polish_text(
+                remove_mask(draft, bmap),
+                key_,
+                limit_chars=limit or None,
+                custom_words=words_,
+                mask_map=bmap,
+                enabled=bool(ctx.get("auto_polish", True)),
+            )
+            return {**base, "draft": pol["text"], "polish_note": pol["note"], "error": ""}
+        except Exception as e:
+            return {**base, "draft": "", "error": safe_error(e)}
+
+    return job
+
+
+def render_draft_retry(batch: list[dict]) -> None:
+    """일괄 초안: 실패한 학생만 다시 생성한다(성공 초안·품질·오탈자 결과는 그대로)."""
+    ctx = st.session_state.get("batch_drafts_ctx") or {}
+    inputs = list(ctx.get("inputs") or [])
+    if len(inputs) != len(batch):
+        return
+    idxs = draft_retry_indices(batch, inputs)
+    if not idxs:
+        return
+    texts = batch_draft_texts(ctx, idxs)
+    retry_map, _ = masked_ctx(texts)
+    retry_ok = render_risk_gate(texts, "risk_ack_retry_draft", retry_map)
+    if st.button(
+        RETRY_FAILED_LABEL.format(n=len(idxs)),
+        key="retry_failed_drafts",
+        width="stretch",
+        disabled=not retry_ok,
+    ):
+        if not api_key.strip():
+            st.warning(f"⚠️ {AI_OFF_MESSAGE}")
+            return
+        job = make_batch_draft_job(ctx, retry_map)
+        outs = run_parallel(len(idxs), lambda k: job(idxs[k]), "실패한 초안 다시 만드는 중…")
+        st.session_state["batch_drafts"] = merge_retry_results(
+            st.session_state.get("batch_drafts") or batch, dict(zip(idxs, outs))
+        )
+        fixed = sum(1 for o in outs if isinstance(o, dict) and not o.get("error"))
+        record_history(f"일괄 초안 실패 재시도 {fixed}/{len(idxs)}명", "")
+        st.rerun()
+
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MEMO_REFINE_LABEL = "이 메모를 넣어 다시 쓰기"
+MEMO_REFINE_PENDING_KEY = "_memo_refine_pending"
+
+
+def _queue_memo_refine(lines: list[str]) -> None:
+    """on_click(위젯 생성 전): 빠진 관찰 메모를 피드백 칸에 넣고 재생성을 예약한다."""
+    body = "\n".join(f"- {ln}" for ln in lines if str(ln).strip())
+    st.session_state["draft_feedback"] = (
+        "아래 교사 관찰 메모의 사실을 빠짐없이 반영하되, 메모에 없는 사실은 더하지 말 것:\n" + body
+    )
+    st.session_state[MEMO_REFINE_PENDING_KEY] = True
+
+
+def render_neis_paste_box(text: str, key: str) -> None:
+    """NEIS 붙여넣기용 정리본(보이지 않는 문자·특수 공백·마크다운 흔적 제거) + 전후 바이트·제거 문자."""
+    rep = memo("neis_paste", text, lambda: neis_paste_report(text))
+    with st.expander("📋 NEIS 붙여넣기용 정리본", expanded=False):
+        synced_text_area(
+            st, "붙여넣기용 정리본", f"neis_paste_{key}", rep["clean"], height=160
+        )
+        st.caption(
+            f"NEIS 바이트 {rep['bytes_before']:,}B → {rep['bytes_after']:,}B · "
+            f"글자 수 {rep['chars_before']:,}자 → {rep['chars_after']:,}자"
+        )
+        removed = rep.get("removed") or {}
+        if removed:
+            st.caption(
+                "정리한 문자: "
+                + ", ".join(f"{safe_md(label)} ×{n}" for label, n in removed.items())
+            )
+        else:
+            st.caption("정리할 특수 문자가 없습니다.")
+
+
+def _draft_bundle_entries(ok_items: list[dict], custom_words_: list) -> list[tuple[str, str]]:
+    """학생별 묶음: 초안 / NEIS 붙여넣기용 정리본 / (있으면) 점검 리포트. 이름은 build_zip이 정리."""
+    entries: list[tuple[str, str]] = []
+    for b in ok_items:
+        draft = b.get("draft") or ""
+        entries.append((f"{b['name']}_세특초안.txt", draft))
+        entries.append((f"{b['name']}_NEIS붙여넣기.txt", neis_paste_report(draft)["clean"]))
+        report = {
+            "name": b["name"],
+            "text": draft,
+            "findings": rule_based_filter(draft, custom_words_, include_hints=False),
+            "quality": b.get("quality"),
+            "proofread": b.get("proofread"),
+        }
+        entries.append((f"{b['name']}_점검.txt", build_student_report(report, neis_limit)))
+    return entries
+
+
+def render_draft_exports(batch: list[dict], ok_items: list[dict], eval_df_=None) -> None:
+    """일괄 초안 내보내기: 나이스 입력용 엑셀 · 학생별 묶음 ZIP · 명렬표(엑셀 자기평가서)에 결과 붙이기.
+
+    모두 누를 때 만든다(data=callable). 엑셀은 수식 무력화(safe_xlsx_bytes 계열), ZIP 이름은 safe_zip_names.
+    """
+    _rows, _lim, _bytes = [dict(b) for b in batch], neis_limit, use_bytes
+    c1, c2, c3 = st.columns(3)
+    c1.download_button(
+        "🗂️ 나이스 입력용 엑셀",
+        data=lambda: build_draft_neis_workbook(_rows, _lim, _bytes),
+        file_name="세특_초안_나이스입력.xlsx",
+        mime=XLSX_MIME,
+        key="dl_draft_neis",
+        width="stretch",
+        help="이름·내용·글자 수·NEIS 바이트·제한 초과(위 '분량 기준')만 담은 시트입니다. 실패한 학생은 빠집니다.",
+    )
+    _ok, _words = [dict(b) for b in ok_items], list(custom_words)
+    c2.download_button(
+        "📦 학생별 묶음 ZIP",
+        data=lambda: build_zip(_draft_bundle_entries(_ok, _words)),
+        file_name="세특_초안_학생별.zip",
+        mime="application/zip",
+        key="dl_draft_bundle",
+        width="stretch",
+        help="학생마다 초안 · NEIS 붙여넣기용 정리본 · 점검 리포트(기본 검사·품질·오탈자) 파일을 담습니다.",
+    )
+    ctx = st.session_state.get("batch_drafts_ctx") or {}
+    cols = ctx.get("eval_cols") or {}
+    if (
+        eval_df_ is not None
+        and not eval_df_.empty
+        and cols
+        and cols.get("sig") == _df_sig(eval_df_)
+        and cols.get("name_col") in eval_df_.columns
+    ):
+        _df = eval_df_
+        c3.download_button(
+            "📋 명렬표에 결과 붙여 내려받기",
+            data=lambda: safe_xlsx_bytes(
+                build_eval_roundtrip(
+                    _df, _rows, cols["name_col"], cols.get("content_cols") or [], cols.get("notes_col")
+                ),
+                "명렬표",
+            ),
+            file_name="자기평가서_초안결과.xlsx",
+            mime=XLSX_MIME,
+            key="dl_draft_roundtrip",
+            width="stretch",
+            help="올린 엑셀의 행 순서·빈 행을 그대로 두고 오른쪽에 초안·NEIS 바이트·상태 열을 붙입니다.",
+        )
+
+
+def _queue_draft_review(ack: bool) -> None:
+    """on_click: 검토 요청을 남기고 검토 모드로 바꾼다(라디오 위젯 생성 전이라 안전).
+
+    입력은 누른 시점의 세션 초안(교사가 상세에서 고친 내용 포함)에서 만든다.
+    """
+    inputs = drafts_to_review_inputs(st.session_state.get("batch_drafts") or [])
+    st.session_state[PENDING_DRAFT_REVIEW_KEY] = {"inputs": [list(x) for x in inputs], "ack": ack}
+    st.session_state[MODE_KEY] = MODE_REVIEW
+
+
 # ── 모드 선택 ──
 with st.container(key="lp_seg_mode"):
     mode = st.radio(
@@ -3514,6 +4057,10 @@ st.divider()
 # ══════════════════════════════════════════════
 if mode == MODE_REVIEW:
     render_review_length_settings()
+    run_pending_draft_review()
+    _dr_notice = st.session_state.pop(DRAFT_REVIEW_NOTICE_KEY, None)
+    if _dr_notice:
+        st.success(_dr_notice)
     render_step(1, "생기부 텍스트 입력")
     # 선택한 항목이 창체·행특이면 그 영역의 기재 금지 목록을 참고로 보여 준다(분량 검사는 항목 제한).
     _m1_sec = activity_section_key(neis_item)
@@ -3583,6 +4130,14 @@ if mode == MODE_REVIEW:
         spreadsheet_files = [
             f for f in review_files if f.name.lower().endswith((".csv", ".xlsx"))
         ]
+        # 파일명(예: '3반_김철수_세특.hwp')의 학생 이름은 항상 가린다.
+        register_known_names(
+            [
+                file_stem(f.name)
+                for f in review_files
+                if not f.name.lower().endswith((".csv", ".xlsx"))
+            ]
+        )
         if spreadsheet_files and len(review_files) > 1:
             # 명렬표와 다른 파일이 섞여 있으면 실행하지 않는다.
             roster_mixed = True
@@ -3624,6 +4179,17 @@ if mode == MODE_REVIEW:
                 roster_major_col = (
                     None if roster_major_col == NO_MAJOR_COL else roster_major_col
                 )
+                try:
+                    register_known_names(
+                        [
+                            n
+                            for n, _, _ in roster_entries_cached(
+                                roster_df, roster_name_col, roster_text_col, roster_major_col
+                            )
+                        ]
+                    )
+                except Exception:
+                    pass
         elif len(review_files) == 1:
             try:
                 input_text = take_text(read_uploaded_cached(review_files[0]), "업로드한 파일")
@@ -3727,6 +4293,12 @@ if mode == MODE_REVIEW:
             st.session_state["batch_review"] = run_batch_review_pipeline(
                 inputs, major, api_key, custom_words, batch_map
             )
+            # '명렬표에 결과 붙여 내려받기'용: 같은 표·열일 때만 원본에 결과를 붙인다.
+            st.session_state["batch_review_src"] = {
+                "sig": _df_sig(roster_df),
+                "name_col": roster_name_col,
+                "text_col": roster_text_col,
+            }
             record_history(f"명렬표 일괄 검토 {len(inputs)}건", "")
         elif len(review_files) > 1:
             # ── 일괄 검토 (여러 파일) ──
@@ -3978,7 +4550,7 @@ if mode == MODE_REVIEW:
         st.divider()
         render_step(next_step, "추가 점검 — 문체·품질·오탈자")
         if not multi_subject:
-            render_style_warnings(review["text"])
+            render_style_warnings(review["text"], chart=True)
         render_quality_block(
             apply_mask(review["text"], rev_map),
             major,
@@ -4010,6 +4582,8 @@ if mode == MODE_REVIEW:
             # 같은 원인(키·크레딧)이면 메시지가 같으므로 중복을 줄여 보여 준다.
             msgs = list(dict.fromkeys(b.get("ai_error", "") for b in ai_failed if b.get("ai_error")))
             render_ai_failure_notice(" / ".join(msgs), [b["name"] for b in ai_failed])
+        # AI 검사가 실패한 학생만 다시 검토(성공한 학생 결과·후처리는 그대로 둔다).
+        render_review_retry(batch_review)
 
         # 개인정보 마스킹 자동 제안 (반 전체 텍스트 기반)
         render_mask_suggestions(
@@ -4127,6 +4701,31 @@ if mode == MODE_REVIEW:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 width="stretch",
             )
+            # 명렬표로 검토했고 같은 표가 아직 올라와 있으면 원본 표에 결과 열을 붙여 준다.
+            _src = st.session_state.get("batch_review_src") or {}
+            if (
+                _src
+                and is_roster
+                and roster_df is not None
+                and not roster_df.empty
+                and _src.get("sig") == _df_sig(roster_df)
+                and _src.get("name_col") in roster_df.columns
+                and _src.get("text_col") in roster_df.columns
+            ):
+                _rt_df, _rt_batch, _rt_src = roster_df, list(batch_review), dict(_src)
+                st.download_button(
+                    "📋 명렬표에 결과 붙여 내려받기",
+                    data=lambda: safe_xlsx_bytes(
+                        build_roster_roundtrip(
+                            _rt_df, _rt_batch, _rt_src["text_col"], _rt_src["name_col"]
+                        ),
+                        "명렬표",
+                    ),
+                    file_name="명렬표_검토결과.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_roster_roundtrip_review",
+                    help="올린 명렬표의 행 순서·빈 행을 그대로 두고 오른쪽에 수정본·NEIS 바이트·상태 열을 붙입니다.",
+                )
 
         # ── 일괄 후처리: 수정본 / 품질 진단 / 오탈자 ──
         render_step(3, BATCH_POST_TITLE)
@@ -4279,15 +4878,22 @@ if mode == MODE_REVIEW:
         render_sub("학생 간 유사도 검사")
         render_similarity_section([(b["name"], b["text"]) for b in ok], "batch_review")
 
-        # 학생별 상세
+        # 학생별 상세 — 요약표·필터·학생 이동으로 보고 싶은 학생만 펼친다(한 번에 최대 20명).
         render_sub("학생별 상세 결과")
+        _rv_visible, _rv_open = render_batch_navigator(
+            [{**b, "findings": filter_ignored(b.get("findings") or [], ignored_now)} for b in batch_review],
+            "review",
+        )
+        _rv_set = set(_rv_visible)
         for b in ok:
+            if b["name"] not in _rv_set:
+                continue
             b_findings = filter_ignored(b["findings"], ignored_now)
             n_found = len(b_findings)
             label = f"📄 {b['name']} — {len(b['text']):,}자, 검출 {n_found}건"
             if not b.get("ai_ok", True):
                 label += " (AI 없이 기본 검사만)"
-            with st.expander(label):
+            with st.expander(label, expanded=b["name"] == _rv_open):
                 if not b.get("ai_ok", True):
                     st.caption(f"🤖 AI 검토 실패 — AI 없이 기본 검사 결과만 표시. {AI_FAIL_CAPTION}")
                 if has_own_major:
@@ -4356,6 +4962,7 @@ if mode == MODE_REVIEW:
                             width="stretch",
                             hide_index=True,
                         )
+        render_more_details("review")
 
 # ══════════════════════════════════════════════
 # 사용 안내
@@ -4541,7 +5148,9 @@ else:
             "발표 자료에 출처를 빠짐없이 표기함"
         ),
         help="자기평가서가 없어도 관찰 메모만으로 초안을 만들 수 있습니다. "
-        "메모의 사실들이 하나의 서사로 통합됩니다. (단일 초안에만 적용)",
+        "메모의 사실들이 하나의 서사로 통합됩니다. 이 칸은 단일 초안에 적용되며, "
+        "여러 학생을 한 번에 만들 때는 엑셀 자기평가서에 '교사 관찰 메모' 열을 두고 "
+        "'관찰 메모 열 (선택)'에서 고르면 학생별 메모가 반영됩니다.",
         key="observations_text",
         max_chars=MAX_TEXT_CHARS,
     )
@@ -4578,6 +5187,14 @@ else:
         )
         remember_uploads("eval_files", eval_files)
         eval_files = limit_files(eval_files, "자기평가서")
+        # 파일명의 학생 이름은 항상 가린다.
+        register_known_names(
+            [
+                file_stem(f.name)
+                for f in eval_files
+                if not f.name.lower().endswith((".csv", ".xlsx"))
+            ]
+        )
         st.download_button(
             "📄 자기평가서 엑셀 양식 다운로드",
             data=build_eval_template(),
@@ -4588,7 +5205,8 @@ else:
         st.caption(
             "엑셀 양식 구조: **1열은 이름**, 나머지 열은 자기평가 문항입니다 "
             "(열 이름은 자유롭게 정할 수 있습니다). 이 파일 1개만 올리면 표 안의 "
-            "학생 전체 초안이 한 번에 생성됩니다."
+            "학생 전체 초안이 한 번에 생성됩니다. '교사 관찰 메모' 열(선택)에 적은 "
+            "학생별 메모도 초안에 반영됩니다."
         )
 
     style_files = st.file_uploader(
@@ -4621,6 +5239,7 @@ else:
     eval_name_col = None
     eval_content_cols = None
     eval_major_col = None
+    eval_notes_col = None
     eval_spreadsheets = [
         f for f in eval_files if f.name.lower().endswith((".csv", ".xlsx"))
     ]
@@ -4648,10 +5267,24 @@ else:
             eval_name_col = st.selectbox(
                 "이름 열", cols, index=cols.index(guess_name), key="eval_name_col"
             )
+            # 학생별 교사 관찰 메모 열(선택) — 문항 병합에서는 빠지고 초안의 관찰 메모로 들어간다.
+            guess_notes = guess_notes_column(eval_df)
+            notes_options = [NO_NOTES_COL] + [c for c in cols if c != eval_name_col]
+            eval_notes_col = st.selectbox(
+                "관찰 메모 열 (선택)",
+                notes_options,
+                index=(
+                    notes_options.index(guess_notes) if guess_notes in notes_options else 0
+                ),
+                key="eval_notes_col",
+                help="학기 중 적은 학생별 관찰 메모 열을 고르면 그 학생 초안에만 반영됩니다"
+                "(전송 전 마스킹 적용).",
+            )
+            eval_notes_col = None if eval_notes_col == NO_NOTES_COL else eval_notes_col
             eval_content_cols = st.multiselect(
                 "자기평가 문항 열 (여러 개 선택 가능)",
                 [c for c in cols if c != eval_name_col],
-                default=[c for c in cols if c != eval_name_col],
+                default=[c for c in cols if c not in (eval_name_col, guess_notes)],
                 key="eval_content_cols",
             )
             guess_major = guess_major_column(eval_df)
@@ -4670,6 +5303,17 @@ else:
             eval_major_col = (
                 None if eval_major_col == NO_MAJOR_COL else eval_major_col
             )
+            try:
+                register_known_names(
+                    [
+                        e[0]
+                        for e in eval_entries_notes_cached(
+                            eval_df, eval_name_col, eval_content_cols, eval_major_col, eval_notes_col
+                        )
+                    ]
+                )
+            except Exception:
+                pass
     elif len(eval_files) == 1:
         try:
             single_eval_text = take_text(read_uploaded_cached(eval_files[0]), "자기평가서 파일")
@@ -4721,12 +5365,14 @@ else:
         if is_eval_table:
             if eval_df is not None and not eval_df.empty and eval_content_cols:
                 try:
-                    rows_ = eval_entries_cached(
-                        eval_df, eval_name_col, eval_content_cols, eval_major_col
+                    rows_ = eval_entries_notes_cached(
+                        eval_df, eval_name_col, eval_content_cols, eval_major_col, eval_notes_col
                     )[:MAX_BATCH]
-                    gate_evals = [cap_text(t, MAX_TEXT_CHARS)[0] for _, t, _ in rows_] + [
-                        m for _, _, m in rows_ if m
-                    ]
+                    gate_evals = (
+                        [cap_text(t, MAX_TEXT_CHARS)[0] for _, t, _, _ in rows_]
+                        + [m for _, _, m, _ in rows_ if m]
+                        + [cap_text(n, MAX_TEXT_CHARS)[0] for _, _, _, n in rows_ if n]
+                    )
                 except Exception:
                     gate_evals = []
         elif not eval_mixed:
@@ -4742,7 +5388,9 @@ else:
             subject,
             major,
         ] + list(style_examples)
-    draft_gate_map, _ = masked_ctx(draft_gate_texts)
+    draft_gate_map, draft_gate_auto = masked_ctx(draft_gate_texts)
+    # 보내기 전에 자동으로 가릴 표현을 보여 주고, 오탐은 제외할 수 있게 한다.
+    render_auto_mask_note(draft_gate_auto)
     draft_ok = render_risk_gate(draft_gate_texts, "risk_ack_draft", draft_gate_map)
 
     gen = st.button(
@@ -4788,27 +5436,33 @@ else:
         st.session_state.pop("quality_draft", None)
         st.session_state.pop("proofread_draft", None)
 
+        st.session_state.pop("batch_drafts_ctx", None)
         if len(eval_files) > 1 or is_eval_table:
             # ── 일괄 생성 ──
+            input_notes: list[str] = []
             if is_eval_table:
-                # 엑셀 자기평가서: 표에서 (이름, 자기평가 텍스트) 목록을 만든다.
+                # 엑셀 자기평가서: 표에서 (이름, 자기평가 텍스트, 진로, 관찰 메모) 목록을 만든다.
                 if eval_df is None or eval_df.empty:
                     st.warning("⚠️ 엑셀 자기평가서에서 읽을 데이터가 없습니다.")
                     st.stop()
-                if not eval_content_cols:
+                if not eval_content_cols and not eval_notes_col:
                     st.warning("⚠️ 자기평가 문항 열을 하나 이상 선택해 주세요.")
                     st.stop()
-                entries = eval_entries_cached(
-                    eval_df, eval_name_col, eval_content_cols, eval_major_col
+                entries = eval_entries_notes_cached(
+                    eval_df, eval_name_col, eval_content_cols, eval_major_col, eval_notes_col
                 )
                 if not entries:
                     st.warning("⚠️ 이름·자기평가 내용이 채워진 행이 없습니다. 열 선택을 확인해 주세요.")
                     st.stop()
                 inputs: list[tuple[str, str, str, str]] = [
                     (name, text, "", entry_row_major)
-                    for name, text, entry_row_major in entries
+                    for name, text, entry_row_major, _note in entries
                 ]
                 inputs = prepare_batch_inputs(inputs, "엑셀 자기평가서 학생")
+                # prepare_batch_inputs는 앞에서부터 자르므로 순서대로 맞춘다.
+                input_notes = [
+                    cap_text(e[3], MAX_TEXT_CHARS)[0] for e in entries[: len(inputs)]
+                ]
             else:
                 stems = unique_names([file_stem(f.name) for f in eval_files])
 
@@ -4827,73 +5481,38 @@ else:
                         inputs.append((stem, "", safe_error(e), ""))
                 inputs = prepare_batch_inputs(inputs, "자기평가서 파일")
 
-            # 전송할 실제 텍스트(수행평가 + 전체 자기평가서 + 학생별 진로)에서
+            # 재시도·명렬표 왕복에 쓰도록 생성 맥락(원문)을 세션에 남긴다(모두 지우기로 삭제).
+            bctx = {
+                "inputs": [tuple(x) for x in inputs],
+                "notes": list(input_notes) + [""] * (len(inputs) - len(input_notes)),
+                "performance": performance_text,
+                "subject": subject,
+                "major": major,
+                "style_examples": list(style_examples),
+                "target_len": target_len,
+                "category": draft_category,
+                "limit": neis_limit,
+                "auto_polish": bool(auto_polish),
+                "eval_cols": (
+                    {
+                        "sig": _df_sig(eval_df),
+                        "name_col": eval_name_col,
+                        "content_cols": list(eval_content_cols or []),
+                        "notes_col": eval_notes_col,
+                    }
+                    if is_eval_table and eval_df is not None
+                    else None
+                ),
+            }
+            # 전송할 실제 텍스트(수행평가 + 전체 자기평가서 + 학생별 진로·관찰 메모)에서
             # 개인정보 추가 탐지
-            bdraft_map, bdraft_auto = masked_ctx(
-                [performance_text, subject, major]
-                + [t for _, t, _, _ in inputs]
-                + [m for _, _, _, m in inputs if m]
-                + list(style_examples)
-            )
+            bdraft_map, bdraft_auto = masked_ctx(batch_draft_texts(bctx))
             render_auto_mask_note(bdraft_auto)
-            masked_performance = apply_mask(performance_text, bdraft_map)
-            masked_style_examples = [apply_mask(x, bdraft_map) for x in style_examples]
-            masked_subject = apply_mask(subject, bdraft_map)
-            masked_major = apply_mask(major, bdraft_map)
-
-            def _draft_job(idx: int) -> dict:
-                stem, eval_text, err, row_major = inputs[idx]
-                row_major = (row_major or "").strip()
-                # 학생별 진로가 있으면 그것을, 없으면 사이드바 진로를 쓴다.
-                eff_major = row_major or major
-                if err:
-                    return {
-                        "name": stem,
-                        "draft": "",
-                        "error": err,
-                        "major": eff_major,
-                        "row_major": row_major,
-                    }
-                try:
-                    draft = generate_draft_with_gemini(
-                        masked_subject,
-                        apply_mask(eff_major, bdraft_map) if row_major else masked_major,
-                        masked_performance,
-                        apply_mask(eval_text, bdraft_map),
-                        target_len,
-                        api_key,
-                        style_examples=masked_style_examples,
-                        category=draft_category,
-                    )
-                    # 같은 작업 스레드에서 자동 'AI 티 줄이기'(대상일 때만 1회, 검증 실패 시 원문 유지)
-                    pol = auto_polish_text(
-                        remove_mask(draft, bdraft_map),
-                        api_key,
-                        limit_chars=neis_limit or None,
-                        custom_words=custom_words,
-                        mask_map=bdraft_map,
-                        enabled=auto_polish,
-                    )
-                    return {
-                        "name": stem,
-                        "draft": pol["text"],
-                        "polish_note": pol["note"],
-                        "error": "",
-                        "major": eff_major,
-                        "row_major": row_major,
-                    }
-                except Exception as e:
-                    return {
-                        "name": stem,
-                        "draft": "",
-                        "error": safe_error(e),
-                        "major": eff_major,
-                        "row_major": row_major,
-                    }
-
+            _bjob = make_batch_draft_job(bctx, bdraft_map)
             st.session_state["batch_drafts"] = run_parallel(
-                len(inputs), _draft_job, "일괄 초안 생성 중…"
+                len(inputs), _bjob, "일괄 초안 생성 중…"
             )
+            st.session_state["batch_drafts_ctx"] = bctx
             record_history(f"일괄 초안 {len(inputs)}건", "")
         else:
             # ── 단일 생성 ──
@@ -5038,7 +5657,7 @@ else:
             "draft",
             clear_keys=("quality_draft", "proofread_draft"),
         )
-        render_style_warnings(draft)
+        render_style_warnings(draft, chart=True)
         render_polish_button(
             "draft_text",
             neis_limit or None,
@@ -5062,6 +5681,21 @@ else:
             file_name="세특_초안.txt",
             mime="text/plain",
         )
+        render_neis_paste_box(draft, "draft")
+
+        # ── 관찰 메모 반영 확인 (API 호출 없음) ──
+        memo_missing = uncovered_observations(observations_text, draft) if observations_text.strip() else []
+        if memo_missing:
+            st.markdown(f"**📝 반영되지 않은 관찰 메모 {len(memo_missing)}개**")
+            st.markdown("\n".join(f"- {safe_md(m)}" for m in memo_missing))
+            st.button(
+                MEMO_REFINE_LABEL,
+                key="btn_memo_refine",
+                on_click=_queue_memo_refine,
+                args=(list(memo_missing),),
+                help="빠진 메모를 아래 피드백 칸에 넣고 '피드백 반영하여 다시 쓰기'를 실행합니다"
+                "(전송 전 마스킹·위험 신호 확인 동일).",
+            )
 
         # ── 피드백 반영 재생성 ──
         render_step(draft_step + 1, "피드백 반영 재생성")
@@ -5086,11 +5720,15 @@ else:
             "risk_ack_refine",
             refine_map,
         )
+        # '이 메모를 넣어 다시 쓰기'는 피드백 칸을 채운 뒤 같은 재생성 경로(게이트 통과 시)를 탄다.
+        memo_go = bool(st.session_state.pop(MEMO_REFINE_PENDING_KEY, False))
+        if memo_go and not refine_ok:
+            st.warning("⚠️ 위 위험 신호를 확인한 뒤 '🔁 피드백 반영하여 다시 쓰기'를 눌러 주세요.")
         if st.button(
             "🔁 피드백 반영하여 다시 쓰기",
             width="stretch",
             disabled=not refine_ok,
-        ):
+        ) or (memo_go and refine_ok):
             if not feedback.strip():
                 st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
             else:
@@ -5161,6 +5799,8 @@ else:
                 + ", ".join(b["name"] for b in failed)
                 + (" — " + " / ".join(reasons[:3]) if reasons else "")
             )
+        # 실패한 학생만 다시 생성(성공한 초안·후처리 결과는 그대로 둔다).
+        render_draft_retry(batch)
 
         def entry_major(b: dict) -> str:
             """학생별 진로가 있으면 그것을, 없으면 사이드바 진로를 쓴다."""
@@ -5266,16 +5906,38 @@ else:
         render_similarity_section([(b["name"], b["draft"]) for b in ok], "batch_drafts")
 
         render_sub("학생별 초안")
+        _dr_visible, _dr_open = render_batch_navigator(
+            [
+                {
+                    **b,
+                    "findings": rule_recheck_cached(b.get("draft") or "", custom_words)
+                    if not b.get("error")
+                    else [],
+                }
+                for b in batch
+            ],
+            "drafts",
+        )
+        _dr_set = set(_dr_visible)
         for b in ok:
+            if b["name"] not in _dr_set:
+                continue
             # 분량 초과는 화면 맨 위 분량 기준(글자/NEIS 바이트)을 따른다.
             over = bool(over_limit_entries([b], lambda x: x["draft"], neis_limit, use_bytes))
             size_txt = (
                 f"{neis_bytes(b['draft']):,}B" if use_bytes else f"{len(b['draft']):,}자"
             )
             label = f"📄 {b['name']} — {size_txt}" + (" 🚨 분량 초과" if over else "")
-            with st.expander(label):
+            with st.expander(label, expanded=b["name"] == _dr_open):
                 if has_own_major:
                     st.caption(f"🎯 희망 진로: {safe_md(entry_major(b))}")
+                if b.get("notes"):
+                    _miss = uncovered_observations(b["notes"], b["draft"])
+                    if _miss:
+                        st.caption(
+                            f"📝 반영되지 않은 관찰 메모 {len(_miss)}개: "
+                            + " / ".join(safe_md(m) for m in _miss[:5])
+                        )
                 # 일괄 맞추기·치환 결과가 바로 보이고, 고친 내용은 내보내기에 반영된다.
                 b["draft"] = synced_text_area(
                     st, "초안", f"batch_{b['name']}", b["draft"], height=200
@@ -5313,6 +5975,30 @@ else:
                             width="stretch",
                             hide_index=True,
                         )
+        render_more_details("drafts")
+
+        # ── 일괄 초안 → 일괄 검토 (같은 마스킹·전송 게이트, 검토 모드로 이동) ──
+        # 상세에서 고친 초안이 반영된 뒤(같은 실행) 게이트를 그린다.
+        render_sub("초안을 기재 금지 표현 검토로 넘기기")
+        d2r_inputs = drafts_to_review_inputs(ok)
+        if d2r_inputs:
+            st.caption(
+                "성공한 초안을 검토 모드의 일괄 검토(규칙 + AI 문맥 검사)로 한 번에 넘깁니다. "
+                "초안 화면의 결과는 그대로 남습니다."
+            )
+            d2r_ok = render_batch_send_preview(
+                lambda: [(n, t) for n, t, _, _ in d2r_inputs], "risk_ack_draft2review"
+            )
+            st.button(
+                f"{DRAFT_TO_REVIEW_LABEL} ({len(d2r_inputs)}명)",
+                key="btn_draft_to_review",
+                width="stretch",
+                disabled=not d2r_ok,
+                on_click=_queue_draft_review,
+                args=(bool(d2r_ok),),
+            )
+            render_action_status(api_key, gate_ok=d2r_ok)
+
 
         if ok:
             # ZIP 다운로드
@@ -5324,6 +6010,7 @@ else:
                 file_name="세특_초안_일괄.zip",
                 mime="application/zip",
             )
+            render_draft_exports(batch, ok, eval_df if is_eval_table else None)
 
             # CSV(엑셀용) 다운로드
             batch_df = pd.DataFrame(

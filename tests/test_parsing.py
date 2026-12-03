@@ -298,5 +298,5 @@ def test_parse_eval_table_drops_rows_with_all_empty_content():
 
 def test_build_eval_template_readable_with_expected_headers():
     df = pd.read_excel(io.BytesIO(build_eval_template()))
-    assert list(df.columns) == ["이름", "활동 내용", "배우고 느낀 점", "진로 연계"]
+    assert list(df.columns) == ["이름", "활동 내용", "배우고 느낀 점", "진로 연계", "교사 관찰 메모"]
     assert df.iloc[0]["이름"] == "김철수"

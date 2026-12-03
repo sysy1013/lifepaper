@@ -603,6 +603,75 @@ def parse_eval_table(
     return list(zip(unique_names(names), texts, majors))
 
 
+# 학생별 교사 관찰 메모 열(선택)
+NOTES_COLUMN_LABEL = "교사 관찰 메모"
+_NOTES_COLUMN_KEYWORDS = ("관찰", "메모")
+
+
+def guess_notes_column(df) -> str | None:
+    """'교사 관찰 메모'처럼 관찰·메모가 들어간 열 이름을 찾는다. 없으면 None."""
+    for col in df.columns:
+        label = str(col).strip()
+        if any(k in label for k in _NOTES_COLUMN_KEYWORDS):
+            return col
+    return None
+
+
+def merge_eval_cells(row, content_cols) -> str:
+    """한 행의 문항 열들을 '[문항명] 값'으로 이어 붙인다(빈·NaN 셀은 건너뜀)."""
+    parts = []
+    for col in content_cols or []:
+        if col not in row.index or pd.isna(row[col]):
+            continue
+        value = str(row[col]).strip()
+        if value:
+            parts.append(f"[{col}] {value}")
+    return "\n\n".join(parts)
+
+
+def eval_row_source(row, content_cols, notes_col: str | None = None) -> str:
+    """parse_eval_table_with_notes가 이 행을 처리 대상으로 보는지 판단하는 본문.
+
+    문항 병합 본문, 없으면 관찰 메모. 둘 다 비면 ""(제외 대상). 명렬표 왕복용.
+    """
+    cols = [c for c in (content_cols or []) if c != notes_col]
+    return merge_eval_cells(row, cols) or _cell_str(row, notes_col)
+
+
+def parse_eval_table_with_notes(
+    df,
+    name_col: str,
+    content_cols: list[str],
+    major_col: str | None = None,
+    notes_col: str | None = None,
+) -> list[tuple[str, str, str, str]]:
+    """parse_eval_table + 학생별 교사 관찰 메모 → (이름, 자기평가 텍스트, 진로, 관찰 메모).
+
+    notes_col은 문항 병합에서 빠진다. 자기평가 문항이 비어도 관찰 메모가 있으면 포함한다.
+    notes_col이 없으면 parse_eval_table과 같은 행·이름에 메모 ""를 붙인 결과와 같다.
+    """
+    cols = [c for c in (content_cols or []) if c != notes_col]
+    names: list[str] = []
+    texts: list[str] = []
+    majors: list[str] = []
+    notes: list[str] = []
+    for _, row in df.iterrows():
+        if pd.isna(row[name_col]):
+            continue
+        name = str(row[name_col]).strip()
+        if not name:
+            continue
+        merged = merge_eval_cells(row, cols)
+        note = _cell_str(row, notes_col)
+        if not merged and not note:
+            continue
+        names.append(name)
+        texts.append(merged)
+        majors.append(_cell_str(row, major_col))
+        notes.append(note)
+    return list(zip(unique_names(names), texts, majors, notes))
+
+
 def build_eval_template() -> bytes:
     """자기평가서 일괄 업로드용 엑셀 양식(.xlsx) 바이트를 생성한다."""
     df = pd.DataFrame(
@@ -611,6 +680,7 @@ def build_eval_template() -> bytes:
             "활동 내용": ["파이썬으로 급식 잔반 데이터를 분석함"],
             "배우고 느낀 점": ["데이터 수집의 어려움과 협업의 중요성을 배움"],
             "진로 연계": ["데이터 분석 직무에 관심이 생김"],
+            NOTES_COLUMN_LABEL: ["조사 결과를 그래프로 정리해 친구들에게 설명함"],
         }
     )
     buf = io.BytesIO()
