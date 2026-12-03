@@ -6,7 +6,8 @@ import unicodedata
 from collections import Counter
 
 # 마스킹 자동 제안에 쓰는 대표 성씨 (~40자)
-_SURNAMES = "김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민"
+# 드문 성씨는 일반어 오탐이 적은 것(탁·봉)만 넣는다 — 봉사자 등은 불용어로 막는다.
+_SURNAMES = "김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민탁봉"
 
 # 성씨로 시작하지만 이름이 아닐 가능성이 높은 흔한 단어 (오탐 제외용)
 _NAME_STOPWORDS = {
@@ -34,6 +35,9 @@ _NAME_STOPWORDS = {
     "최적화", "최댓값", "최솟값", "장기간", "단기간", "주기율", "구심력", "원심력",
     "전동기", "발전기", "전기장", "자기장", "안내문", "신문사", "문제집", "조사지",
     "정의감", "책임감", "성실성", "주체성", "협동심", "호기심", "고정관", "고유명",
+    # 드문 성씨(탁·봉)로 시작하는 일반어
+    "탁구", "탁자", "탁월", "탁구공", "탁구부", "탁월성", "탁상공",
+    "봉사", "봉투", "봉사자", "봉사단", "봉사부", "봉사회", "봉우리", "봉사상", "봉합술",
 }
 
 # 3글자 이름 후보의 끝 글자 판정 (조사·어미가 붙은 일반어 '오차를·조사해·신호의' 배제).
@@ -81,7 +85,13 @@ _NAME_CLASS_PATTERN = re.compile(
     rf"\d+\s*반\s*(?:\d+\s*번)?\s*([{_SURNAMES}][가-힣]{{1,2}})(?![가-힣])"
 )
 # 5자리 학번
-_STUDENT_NO_PATTERN = re.compile(r"\b\d{5}\b")
+#   유니코드 \b는 한글도 단어 문자로 봐 '20417의'·'학번20417'을 놓치므로 숫자 경계로 본다.
+#   앞: 숫자·영문·소수점/쉼표가 아닐 것 (긴 숫자열·'A12345'·'3.14159' 제외)
+#   뒤: 숫자·영문·소수부('.5')가 아닐 것, 한글이면 조사·'번'만 허용 ('10000원'·'20000명' 제외)
+_STUDENT_NO_PATTERN = re.compile(
+    r"(?<![\dA-Za-z.,])\d{5}(?![\dA-Za-z])(?![.,]\d)"
+    r"(?!(?![은는이가을를의와과도만에번로으])[가-힣])"
+)
 # 휴대전화 번호 (구분자: 하이픈·점·공백·유니코드 대시. 앞뒤 숫자 경계로 주민번호 내부 오탐 방지)
 _PHONE_SEP = "[-." + chr(0x2010) + chr(0x2011) + chr(0x2012) + chr(0x2013) + chr(0x2014) + r"\s]?"
 _PHONE_PATTERN = re.compile(r"(?<!\d)01[016-9]" + _PHONE_SEP + r"\d{3,4}" + _PHONE_SEP + r"\d{4}(?!\d)")
@@ -518,6 +528,28 @@ def extend_mask_map(
     ]
     extended.sort(key=lambda pair: len(pair[0]), reverse=True)
     return extended, detected
+
+
+def merge_mask_maps(
+    primary: list[tuple[str, str]], extra: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """primary의 (단어, 토큰)을 그대로 유지하고, extra에만 있는 단어를 새 번호로 덧붙인다.
+
+    생성 때 만든 맵(primary)으로 마스킹해 둔 맥락의 토큰 번호가 이후 작업(재생성 등)에서도
+    같은 단어로 복원되게 하면서, 그 뒤 새로 등록된 단어(extra)도 함께 가린다.
+    """
+    primary = [(w, t) for w, t in (primary or []) if w and t]
+    have = {w for w, _ in primary}
+    used = [int(m.group(1)) for _, t in primary if (m := _STD_TOKEN_RE.fullmatch(t or ""))]
+    nxt = max([len(primary)] + used)
+    merged = list(primary)
+    for w, _t in extra or []:
+        if w and w not in have and not _is_token_fragment(w):
+            nxt += 1
+            merged.append((w, f"《비공개{nxt}》"))
+            have.add(w)
+    merged.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return merged
 
 
 def remove_mask_deep(obj, mask_map: list[tuple[str, str]]):

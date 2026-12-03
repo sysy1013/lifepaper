@@ -1,0 +1,27 @@
+#!/bin/sh
+# pre-push: 빠른 테스트(AppTest 제외)만 돌려 실패하면 push를 막는다.
+# 설치: scripts/install_hooks.ps1 (git config core.hooksPath .githooks)
+# 건너뛰기(긴급 시): LP_SKIP_PREPUSH=1 git push
+set -e
+
+if [ "${LP_SKIP_PREPUSH:-}" = "1" ]; then
+  echo "[pre-push] LP_SKIP_PREPUSH=1 — 테스트 생략"
+  exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+
+PY=""
+for cand in python py python3; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys" >/dev/null 2>&1; then
+    PY="$cand"
+    break
+  fi
+done
+if [ -z "$PY" ]; then
+  echo "[pre-push] Python을 찾지 못해 테스트를 건너뜁니다." >&2
+  exit 0
+fi
+
+echo "[pre-push] 빠른 테스트 실행: $PY -m pytest -q -x -m \"not slow\""
+PYTHONUTF8=1 "$PY" -m pytest -q -x -m "not slow" -p no:cacheprovider

@@ -798,6 +798,69 @@ def rewrite_with_gemini(
 
 
 # ──────────────────────────────────────────────
+# 문장 대안 제안 (검출된 문장 1개 → 기재요령을 지킨 대안 1~2개)
+# ──────────────────────────────────────────────
+ALTERNATIVES_SYSTEM_PROMPT = """너는 교육부 '학교생활기록부 기재요령'을 숙지한 고등학교 교사다.
+기재 금지 표현이 들어 있는 생기부 문장 하나를, 그 표현을 뺀 대안 문장으로 바꿔 쓴다.
+
+[대안 작성 원칙]
+1. 주어진 문장 하나만 바꿔 쓴다. 앞뒤 문장을 새로 만들지 않는다.
+2. 지적된 금지 표현(대회·대학·브랜드·성적·어학시험·해외 활동 등)은 완전히 빼거나 일반 표현으로 바꾼다.
+3. 원문에 있는 사실만 쓴다. 원문에 없는 활동·수치·결과·감정·깨달음을 지어내지 않는다.
+   금지 표현을 빼서 문장이 짧아지면 짧은 대로 둔다.
+4. 개조식 명사형 어미(~함, ~임 등)로 끝맺고, 학생 이름이나 인칭 대명사는 쓰지 않는다.
+5. 《비공개n》 같은 가림 표시는 글자 그대로 유지한다.
+6. 서로 다른 방식의 대안을 1~2개 만든다.
+
+[출력 규칙 - 반드시 준수]
+JSON 객체로만 답한다: {"alternatives": ["대안 문장 1", "대안 문장 2"]}
+""" + "\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
+
+
+def build_alternatives_prompt(sentence: str, problems: list[dict], major: str = "") -> str:
+    """대안 제안 프롬프트(순수 함수). 문장·검출어는 <student_input> 블록 안에 둔다."""
+    lines = "\n".join(
+        f"- 「{p.get('word', '')}」" + (f" (사유: {p.get('reason')})" if p.get("reason") else "")
+        for p in problems or []
+        if isinstance(p, dict) and p.get("word")
+    )
+    data = _wrap_sections(
+        [
+            f"[학생의 희망 진로/학과]\n{(major or '').strip() or '미입력'}",
+            f"[바꿔 쓸 문장]\n{(sentence or '').strip()}",
+            f"[지적된 기재 금지 표현]\n{lines or '- (없음)'}",
+        ]
+    )
+    return (
+        f"{data}\n\n위 문장에서 지적된 표현을 빼고 기재요령을 지킨 대안 문장 1~2개를 "
+        "원문에 없는 사실을 더하지 말고 JSON으로만 답하라."
+    )
+
+
+def suggest_sentence_alternatives(
+    sentence: str,
+    problems: list[dict],
+    major: str,
+    api_key: str,
+    *,
+    model: str | None = None,
+) -> list[str]:
+    """검출된 문장 1개의 대안 문장(최대 2개, 정리됨). 호출부가 마스킹·복원·규칙 재검사를 맡는다."""
+    from core.alternatives import ALT_MAX, normalize_alternatives
+
+    llm = _new_model(
+        api_key, ALTERNATIVES_SYSTEM_PROMPT, model=model, temperature=0.4, json_mode=True
+    )
+    parsed = _gemini_json(llm, build_alternatives_prompt(sentence, problems, major))
+    out: list[str] = []
+    for a in normalize_alternatives(parsed, max_n=ALT_MAX * 2):
+        c = clean_ai_text(a).strip()
+        if c and c not in out:
+            out.append(c)
+    return out[:ALT_MAX]
+
+
+# ──────────────────────────────────────────────
 # Gemini 세특 품질 진단 (수석교사 루브릭)
 # ──────────────────────────────────────────────
 QUALITY_SYSTEM_PROMPT = """너는 학교생활기록부 기재를 컨설팅하는 대한민국 고등학교 수석교사다.
@@ -1044,6 +1107,17 @@ def _style_example_parts(style_examples: list[str] | None) -> list[str]:
     return parts
 
 
+PREV_YEAR_SECTION = "[작년 세특 (참고 전용 — 올해 활동의 근거가 아님)]"
+PREV_YEAR_RULES = (
+    "[작년 세특 활용 원칙]\n"
+    "1. 작년 세특은 표현 반복을 피하고 성장의 흐름을 잡기 위한 참고 자료일 뿐, 올해 사실의 근거가 아니다.\n"
+    "2. 작년 세특에만 있는 활동·수치·산출물·결과는 올해 초안에 쓰지 않는다. 자료에 없는 사실을 지어내지 않는다.\n"
+    "3. 작년 세특과 같은 문장·같은 수식어·같은 문장 구조를 되풀이하지 않는다.\n"
+    "4. 올해 자료에 근거가 있을 때만 작년보다 심화·확장된 점이 드러나게 쓴다. "
+    "근거가 없으면 '작년보다 성장함' 같은 비교 문장을 만들지 않는다."
+)
+
+
 def build_draft_prompt(
     subject: str,
     major: str,
@@ -1053,10 +1127,13 @@ def build_draft_prompt(
     style_examples: list[str] | None = None,
     category: str = "세특",
     observations: str = "",
+    previous_year: str = "",
 ) -> str:
     """세특 초안 생성용 프롬프트 본문을 조립한다 (순수 함수).
 
     교사·학생이 입력한 자료는 <student_input> 블록으로 감싸고, 지시문은 블록 밖에 둔다.
+    previous_year(작년 세특, 선택)는 참고 자료로만 같은 블록에 넣고, 올해 사실로 쓰지 말라는
+    지시와 표현 반복 금지 지시를 블록 밖에 둔다.
     """
     parts = [
         f"[작성 항목]\n{category}",
@@ -1075,8 +1152,13 @@ def build_draft_prompt(
         data.append(f"[수행평가 활동 내용 (교사 입력)]\n{performance.strip()}")
     if self_eval.strip():
         data.append(f"[학생 자기평가서 원문]\n{self_eval.strip()}")
+    prev = (previous_year or "").strip()
+    if prev:
+        data.append(f"{PREV_YEAR_SECTION}\n{prev}")
     parts.append(_wrap_sections(data))
 
+    if prev:
+        parts.append(PREV_YEAR_RULES)
     if observations.strip():
         parts.append(
             "교사 관찰 메모의 사실을 가장 믿을 만한 근거로 삼아 자연스러운 서사로 통합하라. "
@@ -1115,8 +1197,9 @@ def generate_draft_with_gemini(
     observations: str = "",
     *,
     model: str | None = None,
+    previous_year: str = "",
 ) -> str:
-    """입력 자료를 바탕으로 세특 초안을 생성한다."""
+    """입력 자료를 바탕으로 세특 초안을 생성한다. previous_year: 작년 세특(참고 전용, 마스킹된 값)."""
     llm = _new_model(api_key, DRAFT_SYSTEM_PROMPT, model=model, temperature=DRAFT_TEMPERATURE)
     prompt = build_draft_prompt(
         subject,
@@ -1127,6 +1210,7 @@ def generate_draft_with_gemini(
         style_examples,
         category,
         observations,
+        previous_year=previous_year,
     )
     return clean_ai_text(_gemini_text(llm, prompt))
 
@@ -1179,8 +1263,12 @@ def refine_draft_with_gemini(
         data.append(f"[수행평가 활동 내용 (원자료)]\n{ctx['performance']}")
     if ctx.get("self_eval"):
         data.append(f"[학생 자기평가서 원문 (원자료)]\n{ctx['self_eval']}")
+    if ctx.get("previous_year"):
+        data.append(f"{PREV_YEAR_SECTION}\n{ctx['previous_year']}")
     data.append(f"[기존 초안]\n{draft}")
     parts.append(_wrap_sections(data))
+    if ctx.get("previous_year"):
+        parts.append(PREV_YEAR_RULES)
     parts.append(f"[교사 피드백]\n{_escape_input((feedback or '').strip())}")
     parts.append(f"[목표 분량]\n공백 포함 {target_len}자 이내")
     if sec is None and category != "세특" and category in CATEGORY_GUIDES:
