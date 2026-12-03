@@ -25,6 +25,11 @@ orangeColor = "#E04F16"
 yellowColor = "#DC6803"
 blueColor = "#3B5BDB"
 greenColor = "#079455"
+# 노랑·초록 기본색은 채움(아이콘·배지 바탕)용이라 그대로 두고, 글자로 쓰일 때
+# (st.warning/st.success 본문, :yellow[]·:green[] 등)만 AA 대비색으로 고정한다.
+# 흰 바탕 대비: #B54708 5.43:1, #067647 5.69:1 (기본 yellowColor를 글자로 쓰면 3.49:1).
+yellowTextColor = "#B54708"
+greenTextColor = "#067647"
 
 [theme.light.sidebar]
 backgroundColor = "#F9FAFB"
@@ -48,6 +53,10 @@ greenColor = "#47CD89"
 [theme.dark.sidebar]
 backgroundColor = "#13161B"
 secondaryBackgroundColor = "#1D2129"
+
+# 업로드 파일 최대 크기(MB). 생기부 PDF·캡처 이미지면 충분하고, 과대 업로드로 메모리를 잡아먹지 않게 줄인다.
+[server]
+maxUploadSize = 20
 
 # 처리되지 않은 예외의 메시지·스택트레이스를 화면에 내보내지 않는다
 # (예외 메시지에 API 키·학생 본문이 실릴 수 있음). 앱의 오류 안내는 core/security.safe_error 경유.

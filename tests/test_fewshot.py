@@ -114,7 +114,9 @@ def test_use_fewshot_false_is_legacy_prompt(stub):
     prompt = h["model"].prompts[0]
     assert h["system"] == gemini.SYSTEM_PROMPT
     assert prompt == (
-        "[학생의 희망 진로/학과]\n미입력\n\n[심사 대상 생기부 텍스트]\n본문임.\n\n"
+        "<student_input>\n"
+        "[학생의 희망 진로/학과]\n미입력\n\n[심사 대상 생기부 텍스트]\n본문임.\n"
+        "</student_input>\n\n"
         "위 텍스트를 심사하여 JSON 배열로만 답하라."
     )
     assert "[판단 참고 예시" not in prompt

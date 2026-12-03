@@ -77,7 +77,7 @@ def _captions(at) -> str:
 
 
 def _fake_polish(calls):
-    def fake(text, api_key, *, limit_chars=None, custom_words=None, mask_map=None):
+    def fake(text, api_key, *, limit_chars=None, custom_words=None, mask_map=None, **kw):
         calls.append({"text": text, "limit": limit_chars, "map": list(mask_map or [])})
         return {
             "text": GOOD,

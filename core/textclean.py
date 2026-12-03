@@ -69,9 +69,18 @@ _LINE_SEP_RE = re.compile(_char_class(((0x0085, 0x0085), (0x2028, 0x2029))))
 # ── 3) 마크다운 흔적 ──
 _FENCE_LINE_RE = re.compile(r"^[ \t]*```[^\n]*$\n?", re.MULTILINE)
 _HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+", re.MULTILINE)
-_BULLET_RE = re.compile(r"^[ \t]*(?:[-*+•▪◦]|\d{1,2}[.)])[ \t]+", re.MULTILINE)
-_BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", re.DOTALL)
-_STRAY_MARK_RE = re.compile(r"\*\*|__|`")
+# 번호 목록 '1. ' — 단, 날짜 표기('3. 15. 과학의 날')의 월 숫자는 지우지 않는다.
+_BULLET_RE = re.compile(
+    r"^[ \t]*(?:[-*+•▪◦]|\d{1,2}[.)](?![ \t]*\d{1,2}\.(?:[ \t]|$)))[ \t]+", re.MULTILINE
+)
+# 굵게 표시. 'a**2'(거듭제곱)·'__init__'(식별자)처럼 영숫자에 붙은 기호는 서식이 아니다.
+_ID = r"A-Za-z0-9_"
+_BOLD_RE = re.compile(
+    rf"(?<![{_ID}*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![{_ID}*])"
+    rf"|(?<![{_ID}])__(?![{_ID}]+__)(?=\S)(.+?)(?<=\S)__(?![{_ID}])",
+    re.DOTALL,
+)
+_STRAY_MARK_RE = re.compile(rf"(?<![{_ID}])(?:\*\*|__)(?![{_ID}])|`")
 _HR_RE = re.compile(r"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$\n?", re.MULTILINE)
 
 # ── 4) 따옴표 ──
@@ -97,12 +106,37 @@ def find_invisible(s: str) -> list[tuple[int, str]]:
     return sorted(out)
 
 
+# 이모지 ZWJ 묶음('가족' 이모지 등)·이형 선택자가 붙은 이모지·키캡: 안의 ZWJ(U+200D)·VS16(U+FE0F)만
+# 지우면 이모지가 여러 개로 쪼개져 보이므로 묶음째 그대로 둔다(생기부 본문의 이모지 자체는
+# core.rules 특수문자 점검이 지적한다).
+_EMOJI_BASE = _char_class(((0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF)))
+_EMOJI_MOD = _char_class(((0xFE0F, 0xFE0F), (0x1F3FB, 0x1F3FF)))
+_ZWJ = _char_class(((0x200D, 0x200D),))
+_EMOJI_PROTECT_RE = re.compile(
+    rf"{_EMOJI_BASE}{_EMOJI_MOD}*(?:{_ZWJ}{_EMOJI_BASE}{_EMOJI_MOD}*)+"
+    rf"|{_EMOJI_BASE}{_char_class(((0xFE0F, 0xFE0F),))}"
+    rf"|[0-9#*]{_char_class(((0xFE0F, 0xFE0F),))}?{_char_class(((0x20E3, 0x20E3),))}"
+)
+_ZWJ_OR_VS16 = (chr(0x200D), chr(0xFE0F))
+
+
+def _strip_plain(s: str) -> str:
+    return _CONTROL_RE.sub("", _INVISIBLE_RE.sub("", s))
+
+
 def strip_invisible(s: str) -> str:
-    """보이지 않는 서식·제어 문자만 지운다 (보이는 글자는 그대로)."""
+    """보이지 않는 서식·제어 문자만 지운다 (보이는 글자는 그대로, 이모지 ZWJ 묶음은 통째로 유지)."""
     if not s:
         return s or ""
-    s = _INVISIBLE_RE.sub("", s)
-    return _CONTROL_RE.sub("", s)
+    if not any(c in s for c in _ZWJ_OR_VS16):
+        return _strip_plain(s)
+    out, last = [], 0
+    for m in _EMOJI_PROTECT_RE.finditer(s):
+        out.append(_strip_plain(s[last : m.start()]))
+        out.append(m.group())
+        last = m.end()
+    out.append(_strip_plain(s[last:]))
+    return "".join(out)
 
 
 def normalize_spaces(s: str) -> str:

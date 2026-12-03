@@ -251,7 +251,7 @@ def test_key_error_status_shown_after_auth_failure(make_app, monkeypatch):
 def test_self_eval_image_feeds_draft(make_app, monkeypatch):
     seen = {}
     monkeypatch.setattr(
-        gemini, "transcribe_images_with_gemini", lambda parts, key: "자기평가: 데이터 분석 탐구를 함."
+        gemini, "transcribe_images_with_gemini", lambda parts, key, **kw: "자기평가: 데이터 분석 탐구를 함."
     )
 
     def fake_draft(*a, **k):
@@ -310,10 +310,10 @@ def test_activity_image_summary(make_app, monkeypatch):
     monkeypatch.setattr(
         gemini,
         "transcribe_images_with_gemini",
-        lambda parts, key: "보고서: 급식 잔반량 데이터를 수집하고 표로 정리한 뒤 캠페인을 제안함.",
+        lambda parts, key, **kw: "보고서: 급식 잔반량 데이터를 수집하고 표로 정리한 뒤 캠페인을 제안함.",
     )
     monkeypatch.setattr(
-        gemini, "summarize_activity_with_gemini", lambda text, key, subject="": "요약: 잔반 분석"
+        gemini, "summarize_activity_with_gemini", lambda text, key, subject="", **kw: "요약: 잔반 분석"
     )
     at = make_app()
 
@@ -335,7 +335,7 @@ def test_activity_image_summary(make_app, monkeypatch):
 
 
 def test_mode1_image_keys_unchanged(make_app, monkeypatch):
-    monkeypatch.setattr(gemini, "transcribe_images_with_gemini", lambda parts, key: "정보: 본문.")
+    monkeypatch.setattr(gemini, "transcribe_images_with_gemini", lambda parts, key, **kw: "정보: 본문.")
     at = make_app()
 
     def go(at):

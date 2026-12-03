@@ -276,6 +276,30 @@ def effective_limit_chars(section, inputs: dict | None = None) -> int:
     return sec.limit_chars
 
 
+ADJUST_MIN_CHARS = 100  # 분량 조절 UI 글자 수 입력 기본 하한
+ADJUST_MAX_CHARS = 3000
+ADJUST_MIN_BYTES = 300  # 바이트 입력 기본 하한
+ADJUST_MAX_BYTES = 9000
+
+
+def adjust_input_bounds(base_chars: int, current: int = 0, by_bytes: bool = False) -> dict:
+    """분량 조절 입력칸의 {min_value, max_value, default} (단위: by_bytes면 Byte, 아니면 글자).
+
+    항목 한도(base_chars)가 UI 기본 하한보다 작으면(자율동아리 30자 = 90Byte) 하한을 한도로 낮춰
+    기본값이 한도를 넘지 않게 한다 — 하한 = min(기본 하한, 한도), 기본값 = 한도(없으면 현재 분량).
+    """
+    base = int(base_chars or 0)
+    if by_bytes:
+        lo, hi = ADJUST_MIN_BYTES, ADJUST_MAX_BYTES
+        base = base * BYTES_PER_HANGUL
+    else:
+        lo, hi = ADJUST_MIN_CHARS, ADJUST_MAX_CHARS
+    if base:
+        lo = max(min(lo, base), 1)
+    default = min(max(base or int(current or 0), lo), hi)
+    return {"min_value": lo, "max_value": hi, "default": default}
+
+
 def input_text_present(section, inputs: dict | None) -> bool:
     """club_type 같은 선택값을 빼고 실제 서술 자료가 하나라도 있으면 True."""
     sec = get_section(section)

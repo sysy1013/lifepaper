@@ -6,6 +6,19 @@
 """
 
 import io
+import warnings
+
+# 압축 폭탄 이미지 방어: 픽셀 수 상한(약 4천만 = 6300x6300). 학생부 캡처·A4 300dpi 스캔
+# (약 2500x3500 = 9백만)은 넉넉히 통과한다. 수 KB PNG가 수 GB 비트맵으로 풀리는 것을 막는다.
+MAX_IMAGE_PIXELS = 40_000_000
+_TOO_BIG_MSG = "이미지가 너무 큽니다. 해상도를 낮추거나 화면 캡처로 다시 올려 주세요."
+
+
+def _harden_pil(Image) -> None:
+    """PIL 전역 한도를 MAX_IMAGE_PIXELS 이하로 낮춘다(더 낮게 설정돼 있으면 그대로)."""
+    cur = Image.MAX_IMAGE_PIXELS
+    if cur is None or cur > 40_000_000:
+        Image.MAX_IMAGE_PIXELS = 40_000_000
 
 # Gemini 인라인 요청은 20MB 미만이어야 하므로(공식 문서) 여유를 두고 18MB로 제한한다.
 UNCERTAIN_MARK = "⟦?⟧"
@@ -86,9 +99,18 @@ def prepare_image(data: bytes, mime: str) -> tuple[bytes, str]:
 
     from PIL import Image, ImageOps, UnidentifiedImageError
 
+    _harden_pil(Image)
     try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
+        with warnings.catch_warnings():
+            # PIL은 한도 초과 시 경고(1~2배) 또는 오류(2배 초과)를 낸다 → 둘 다 거부
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            img = Image.open(io.BytesIO(data))
+            w, h = img.size
+            if w * h > MAX_IMAGE_PIXELS:
+                raise ValueError(_TOO_BIG_MSG)
+            img.load()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as e:
+        raise ValueError(_TOO_BIG_MSG) from e
     except (UnidentifiedImageError, OSError) as e:
         raise ValueError(
             "이미지 파일을 열 수 없습니다. 손상되었거나 지원하지 않는 형식입니다."

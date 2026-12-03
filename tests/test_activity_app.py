@@ -244,7 +244,7 @@ def test_gate_blocks_when_risk(make_app, monkeypatch):
 def test_generation_success_shows_draft_check_aitell_notice(make_app, monkeypatch):
     seen = {}
 
-    def fake(section, inputs, major, style_examples, api_key, mask_map, target_len=None, custom_words=None, auto_diversify=None):
+    def fake(section, inputs, major, style_examples, api_key, mask_map, target_len=None, custom_words=None, auto_diversify=None, **kw):
         seen.update(section=section, inputs=dict(inputs), style=list(style_examples), auto=auto_diversify)
         return {
             "text": GOOD,
@@ -359,7 +359,7 @@ def test_refine_uses_feedback_and_undo(make_app, monkeypatch):
     )
     got = {}
 
-    def fake_refine(draft, feedback, target_len, api_key, context=None):
+    def fake_refine(draft, feedback, target_len, api_key, context=None, **kw):
         got.update(feedback=feedback, target=target_len, ctx=context)
         return "고친 초안을 정리함."
 

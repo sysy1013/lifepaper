@@ -170,7 +170,7 @@ def test_image_preprocess_cached_per_session(monkeypatch):
         return real_prepare(data, mime)
 
     monkeypatch.setattr(ocr, "prepare_image", fake_prepare)
-    monkeypatch.setattr(gemini, "transcribe_images_with_gemini", lambda parts, key: "정보: 본문을 읽음.")
+    monkeypatch.setattr(gemini, "transcribe_images_with_gemini", lambda parts, key, **kw: "정보: 본문을 읽음.")
     monkeypatch.setattr(gemini, "verify_transcription_with_gemini", lambda *a, **k: [])
 
     def go():

@@ -353,6 +353,44 @@ RULEBOOK: dict[str, dict] = {
     },
 }
 
+# ── 규칙 단독 판정 수준(rulebook 'definite' 필드) ──
+# 규칙 기반 검출은 기본적으로 '주의'(→ 리포트 '확인 필요')다. 아래 rule_id는 검출 문구 자체가
+# 기재요령 명문 금지에 바로 해당해(오탐 여지가 작음) AI 판단 없이도 '위반'(→ '기재 불가')으로 본다.
+#   True     : 해당 rule_id 검출은 모두 위반
+#   "정규식" : 검출 단어가 이 정규식에 맞을 때만 위반(수업 주제어로도 쓰이는 낱말 보호 —
+#              예: '지식재산권의 종류 조사'는 주의, '특허 출원'은 위반)
+# 대학·기관·상호명·성적 표기·대회·부모 직업 등 일반어와 겹치거나 예외(도서명·교육관련기관·
+# PAPS·소논문 6과목)가 있는 규칙과 교사 판단 힌트는 넣지 않는다 → '확인 필요' 유지.
+_DEFINITE_RULES: dict[str, "bool | str"] = {
+    "language_test": True,
+    "certification_test": True,
+    "mock_exam": r"성적|점수|등급|결과|백분위",
+    "ip_right": r"출원|등록|취득|획득|받|따",
+    "paper_book": True,
+    "scholarship": r"선발|선정|수혜|받|지급|수여|혜택|대상|추천|지원|감면|면제",
+    "overseas": r"봉사|연수|캠프|홈스테이|인턴십|교환|탐방",
+    "outside_award": True,
+    "youth_org": True,
+    "license": r"취득|획득|따|땄|합격|보유",
+}
+for _rid, _definite in _DEFINITE_RULES.items():
+    RULEBOOK[_rid]["definite"] = _definite
+
+SEVERITY_DEFINITE = "위반"
+SEVERITY_CHECK = "주의"
+
+
+def rules_only_severity(rule_id: str, word: str) -> str:
+    """규칙 기반 검출 하나의 기본 심각도. rulebook 'definite'에 맞으면 '위반', 아니면 '주의'."""
+    entry = RULEBOOK.get(rule_id) or {}
+    definite = entry.get("definite")
+    if not definite or entry.get("judgment"):
+        return SEVERITY_CHECK
+    if definite is True or re.search(definite, word or ""):
+        return SEVERITY_DEFINITE
+    return SEVERITY_CHECK
+
+
 # Gemini 심사 9개 기준 → rule_id (reason/basis 문자열의 키워드로 매핑)
 _GEMINI_KEYWORDS: tuple[tuple[str, str], ...] = (
     ("소논문", "thesis"),

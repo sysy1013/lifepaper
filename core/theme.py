@@ -44,6 +44,12 @@ _CSS = """
   --lp-on-accent: #FFFFFF;
   --lp-ring: 0 0 0 3px rgba(59,91,219,0.20);
 
+  /* 입력창 테두리·라디오 동그라미 등 비텍스트 경계 — 흰 바탕 대비 3.04:1 */
+  --lp-ctl-border: #8B95A1;
+  /* 세그먼트형 라디오의 선택된 칸 */
+  --lp-seg-on: #FFFFFF;
+  --lp-seg-on-shadow: 0 1px 2px rgba(16,24,40,0.08), 0 1px 6px rgba(16,24,40,0.06);
+
   --lp-shadow-sm: 0 1px 2px rgba(16,24,40,0.05);
   --lp-shadow: 0 1px 2px rgba(16,24,40,0.04), 0 6px 16px rgba(16,24,40,0.05);
 
@@ -55,36 +61,7 @@ _CSS = """
   --v-adv: #475467; --v-adv-bg: #F2F4F7; --v-adv-line: #E4E7EC; --v-adv-fill: #98A2B3;
   --v-ok:  #067647; --v-ok-bg:  #ECFDF3; --v-ok-line:  #ABEFC6; --v-ok-fill:  #17B26A;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --lp-bg: #0F1115;
-    --lp-surface: #161A20;
-    --lp-subtle: #161A20;
-    --lp-sunken: #1D2129;
-    --lp-text: #E8EAED;
-    --lp-text-2: #C4C9D1;
-    --lp-muted: #9AA3AF;
-    --lp-line: #262B33;
-    --lp-line-strong: #353B45;
-
-    --lp-accent: #4263EB;
-    --lp-accent-hover: #4C6EF5;
-    --lp-accent-text: #91A7FF;
-    --lp-accent-soft: rgba(76,110,245,0.16);
-    --lp-accent-line: rgba(145,167,255,0.28);
-    --lp-ring: 0 0 0 3px rgba(145,167,255,0.28);
-
-    --lp-shadow-sm: 0 1px 2px rgba(0,0,0,0.35);
-    --lp-shadow: 0 1px 2px rgba(0,0,0,0.35);
-
-    --v-ban: #FDA29B; --v-ban-bg: rgba(240,68,56,0.14);  --v-ban-line: rgba(240,68,56,0.32);
-    --v-fix: #FDBA74; --v-fix-bg: rgba(239,104,32,0.14); --v-fix-line: rgba(239,104,32,0.32);
-    --v-chk: #FEC84B; --v-chk-bg: rgba(247,144,9,0.13);  --v-chk-line: rgba(247,144,9,0.30);
-    --v-jdg: #FDE272; --v-jdg-bg: rgba(234,170,8,0.12);  --v-jdg-line: rgba(234,170,8,0.30);
-    --v-adv: #CBD2DC; --v-adv-bg: rgba(152,162,179,0.14); --v-adv-line: rgba(152,162,179,0.28);
-    --v-ok:  #75E0A7; --v-ok-bg:  rgba(23,178,106,0.14); --v-ok-line:  rgba(23,178,106,0.30);
-  }
-}
+/*__LP_DARK_TOKENS__*/
 
 /* ── 본문 폭·여백 (8px 간격 체계) ── */
 .stMain .block-container { max-width: 920px; padding-top: 2.5rem; padding-bottom: 5rem; }
@@ -119,9 +96,15 @@ _CSS = """
 .lp-hero-text { min-width: 0; }
 .lp-hero-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
 .lp-hero-title {
-  font-size: 28px; font-weight: 700; line-height: 1.25;
+  font-size: 28px !important; font-weight: 700 !important; line-height: 1.25 !important;
   letter-spacing: -0.03em; color: var(--lp-text);
+  margin: 0 !important; padding: 0 !important; scroll-margin-top: 0;
 }
+/* 원시 HTML h1/h3도 Streamlit이 제목 래퍼 + 앵커 링크 아이콘을 붙인다 — 로고 제목·단계 제목에선 숨긴다 */
+.lp-hero [data-testid="stHeadingWithActionElements"],
+.lp-step [data-testid="stHeadingWithActionElements"] { margin: 0 !important; padding: 0 !important; }
+.lp-hero [data-testid="stHeaderActionElements"],
+.lp-step [data-testid="stHeaderActionElements"] { display: none !important; }
 .lp-hero-tag {
   font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
   padding: 6px 10px; border-radius: 999px;
@@ -152,6 +135,12 @@ _CSS = """
   letter-spacing: -0.02em; color: var(--lp-text); margin: 0 !important; padding: 0 !important;
 }
 @media (max-width: 640px) { .lp-step-t { font-size: 17px !important; } }
+
+/* ── 단계 안 소제목 (이모지 없이 작고 차분하게) ── */
+.lp-sub {
+  font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -0.01em;
+  color: var(--lp-muted); margin: 16px 0 8px; padding: 0;
+}
 
 /* ── 사이드바 ── */
 [data-testid="stSidebar"] { border-right: 1px solid var(--lp-line); }
@@ -216,10 +205,6 @@ _CSS = """
 .lp-bar .lp-v-jdg { background: var(--v-jdg-fill, var(--v-jdg)); }
 .lp-bar .lp-v-adv { background: var(--v-adv-fill, var(--v-adv)); }
 .lp-bar .lp-v-ok  { background: var(--v-ok-fill, var(--v-ok)); }
-@media (prefers-color-scheme: dark) {
-  :root { --v-ban-fill: #F97066; --v-fix-fill: #F38744; --v-chk-fill: #FDB022;
-          --v-jdg-fill: #FAC515; --v-adv-fill: #7D8899; --v-ok-fill: #47CD89; }
-}
 
 /* ── 하이라이트 원문 박스 ── */
 .lp-doc {
@@ -228,13 +213,15 @@ _CSS = """
   background: var(--lp-surface); color: var(--lp-text);
   overflow-wrap: anywhere; word-break: keep-all;
 }
-/* 인라인 style은 브라우저가 rgb(...)로 다시 쓰므로 두 표기 모두 잡는다 */
-.lp-doc span[style*="yellow"], .lp-doc span[style*="255, 255, 0"] {
+/* 하이라이트는 .lp-hl-ban / .lp-hl-chk 클래스로 잡는다.
+   클래스가 없는 예전 출력용 대체: 인라인 style 문자열 매칭
+   (브라우저가 rgb(...)로 다시 쓰므로 두 표기 모두). !important는 인라인 style을 이기기 위함. */
+.lp-hl-ban, .lp-doc span[style*="yellow"], .lp-doc span[style*="255, 255, 0"] {
   background: var(--v-ban-bg) !important; color: var(--v-ban) !important;
   border-bottom: 0 !important; font-weight: 700;
   box-shadow: inset 0 -2px 0 var(--v-ban-fill, var(--v-ban)); border-radius: 4px; padding: 1px 3px;
 }
-.lp-doc span[style*="fff3cd"], .lp-doc span[style*="255, 243, 205"] {
+.lp-hl-chk, .lp-doc span[style*="fff3cd"], .lp-doc span[style*="255, 243, 205"] {
   background: var(--v-chk-bg) !important; color: var(--v-chk) !important;
   border-bottom: 0 !important;
   box-shadow: inset 0 -2px 0 var(--v-chk-fill, var(--v-chk)); border-radius: 4px; padding: 1px 3px;
@@ -254,8 +241,6 @@ _CSS = """
   min-height: 40px; padding: 8px 16px; border-radius: 10px; cursor: pointer;
   transition: background-color .15s ease, box-shadow .15s ease;
 }
-/* 동그란 라디오 표시는 숨기고 버튼 전체를 선택 영역으로 */
-[class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div > div > div:not([data-testid]) { display: none !important; }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div,
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div > div { width: 100%; justify-content: center; }
 [class*="st-key-lp_seg"] [role="radiogroup"] > label p {
@@ -263,13 +248,12 @@ _CSS = """
 }
 [class*="st-key-lp_seg"] [role="radiogroup"] > label:hover { background: rgba(127,137,150,0.10); }
 [class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:checked) {
-  background: var(--lp-surface); box-shadow: 0 1px 2px rgba(16,24,40,0.08), 0 1px 6px rgba(16,24,40,0.06);
-}
-@media (prefers-color-scheme: dark) {
-  [class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:checked) { background: #2A303A; box-shadow: none; }
+  background: var(--lp-seg-on); box-shadow: var(--lp-seg-on-shadow);
 }
 [class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:checked) p { font-weight: 700 !important; color: var(--lp-accent-text) !important; }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label[data-focus-visible] { outline: 2px solid var(--lp-accent); outline-offset: 1px; }
+[class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:focus-visible) {
+  outline: 2px solid var(--lp-accent-text); outline-offset: 2px;
+}
 @media (max-width: 640px) {
   [class*="st-key-lp_seg"] [data-testid="stRadio"],
   [class*="st-key-lp_seg"] [data-testid="stRadio"] > div { width: 100% !important; }
@@ -277,15 +261,18 @@ _CSS = """
   [class*="st-key-lp_seg"] [role="radiogroup"] > label { min-height: 44px; width: 100%; box-sizing: border-box; }
 }
 
-/* ── 일반 라디오: 선택 안 된 동그라미 테두리를 또렷하게(비텍스트 대비 3:1) ── */
+/* ════ 라디오 동그라미 DOM 의존 블록 (취약 선택자 — 여기에만 모아 둔다) ════
+   Streamlit/BaseWeb 라디오의 동그라미는 data-testid가 없는 익명 div라서
+   stRadioOption > div > div > div:not([data-testid]) 구조로만 잡힌다.
+   Streamlit 업그레이드 뒤 세그먼트 칸에 동그라미가 다시 보이거나 일반 라디오
+   테두리가 흐려지면 이 블록만 고치면 된다. (깨져도 기능엔 영향 없음, 모양만 바뀜) */
+/* 세그먼트형: 동그라미를 숨기고 칸 전체를 선택 영역으로 */
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div > div > div:not([data-testid]) { display: none !important; }
+/* 일반 라디오: 선택 안 된 동그라미 테두리를 또렷하게 (비텍스트 대비 ≥3:1) */
 [data-testid="stRadioOption"]:not(:has(input:checked)) > div > div > div:not([data-testid]) {
-  background-color: #8B95A1 !important;
+  background-color: var(--lp-ctl-border) !important;
 }
-@media (prefers-color-scheme: dark) {
-  [data-testid="stRadioOption"]:not(:has(input:checked)) > div > div > div:not([data-testid]) {
-    background-color: #6B7480 !important;
-  }
-}
+/* ════ 라디오 동그라미 블록 끝 ════ */
 
 /* ── 버튼: 주요 = 포인트 채움, 보조 = 고스트 ── */
 .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
@@ -306,8 +293,11 @@ _CSS = """
 [data-testid="stBaseButton-primary"]:hover:not(:disabled) {
   background: var(--lp-accent-hover); border-color: var(--lp-accent-hover); color: var(--lp-on-accent);
 }
-.stButton > button:focus-visible, .stDownloadButton > button:focus-visible {
-  box-shadow: var(--lp-ring) !important; outline: none;
+/* 키보드 포커스: 옅은 링 대신 또렷한 2px 외곽선 (밝음 5.67:1 · 어두움 8.26:1) */
+.stButton > button:focus-visible, .stDownloadButton > button:focus-visible,
+.stFormSubmitButton > button:focus-visible {
+  outline: 2px solid var(--lp-accent-text) !important; outline-offset: 2px !important;
+  box-shadow: none !important;
 }
 @media (max-width: 640px) {
   .stMain .stButton > button[data-testid="stBaseButton-primary"] { width: 100%; }
@@ -318,6 +308,14 @@ _CSS = """
 [data-baseweb="select"] > div { min-height: 44px; }
 .stTextArea textarea { font-size: 15px; line-height: 1.7; padding: 12px 14px; }
 .stMain .stTextArea textarea { min-height: 120px; }
+/* 테두리 비텍스트 대비 ≥3:1 — 원래 테두리는 투명으로 두고 안쪽 1px 선 하나만 보이게(이중선 방지).
+   포커스 규칙이 아래에 있어 border-color·box-shadow를 포인트 색으로 덮어쓴다. */
+[data-testid="stTextInputRootElement"],
+[data-testid="stTextAreaRootElement"],
+[data-testid="stNumberInputContainer"],
+[data-baseweb="select"] > div {
+  border-color: transparent !important; box-shadow: inset 0 0 0 1px var(--lp-ctl-border);
+}
 [data-testid="stTextInputRootElement"]:focus-within,
 [data-testid="stTextAreaRootElement"]:focus-within,
 [data-testid="stNumberInputContainer"]:focus-within,
@@ -362,8 +360,21 @@ _CSS = """
 .stMain [data-testid="stMarkdownContainer"] { overflow-wrap: anywhere; }
 .stMain [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* ── 사이드바 다시 펼치기 버튼: 손가락 탭 최소 44px ── */
+[data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapsedControl"] button {
+  min-width: 44px !important; min-height: 44px !important;
+  width: 44px !important; height: 44px !important;
+}
+
+/* 움직임 줄이기: 전환·장식 애니메이션은 끄되, 진행 중임을 알리는 스피너는 계속 돈다 */
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
+  :not([data-testid="stSpinner"] *, [data-testid="stSpinnerIcon"],
+       [data-testid="stExpanderIconSpinner"], [data-testid="stExpanderIconSpinner"] *,
+       [data-testid="stStatusWidget"] *) {
+    animation: none !important;
+  }
 }
 </style>
 """
@@ -377,9 +388,80 @@ _MARK_SVG = (
 )
 
 
+# 어두운 테마 토큰 — 한 곳에서만 정의한다. build_css가 테마 판정에 따라
+# :root에 직접 넣거나(사용자가 Streamlit 메뉴에서 Dark 선택) prefers-color-scheme
+# 미디어 쿼리로 감싼다(테마 정보를 모를 때). 대비는 WCAG 계산값 기준:
+# 흰 글자 on --lp-accent 4.98:1 / on --lp-accent-hover 5.67:1,
+# --lp-accent-text on 배경 8.26:1, --lp-ctl-border on 배경 3.99:1(가라앉은 면 3.41:1).
+_DARK_TOKENS = """
+  --lp-bg: #0F1115;
+  --lp-surface: #161A20;
+  --lp-subtle: #161A20;
+  --lp-sunken: #1D2129;
+  --lp-text: #E8EAED;
+  --lp-text-2: #C4C9D1;
+  --lp-muted: #9AA3AF;
+  --lp-line: #262B33;
+  --lp-line-strong: #353B45;
+
+  --lp-accent: #4263EB;
+  --lp-accent-hover: #3B5BDB;
+  --lp-accent-text: #91A7FF;
+  --lp-accent-soft: rgba(76,110,245,0.16);
+  --lp-accent-line: rgba(145,167,255,0.28);
+  --lp-ring: 0 0 0 3px rgba(145,167,255,0.28);
+
+  --lp-ctl-border: #6B7480;
+  --lp-seg-on: #2A303A;
+  --lp-seg-on-shadow: none;
+
+  --lp-shadow-sm: 0 1px 2px rgba(0,0,0,0.35);
+  --lp-shadow: 0 1px 2px rgba(0,0,0,0.35);
+
+  --v-ban: #FDA29B; --v-ban-bg: rgba(240,68,56,0.14);  --v-ban-line: rgba(240,68,56,0.32);  --v-ban-fill: #F97066;
+  --v-fix: #FDBA74; --v-fix-bg: rgba(239,104,32,0.14); --v-fix-line: rgba(239,104,32,0.32); --v-fix-fill: #F38744;
+  --v-chk: #FEC84B; --v-chk-bg: rgba(247,144,9,0.13);  --v-chk-line: rgba(247,144,9,0.30);  --v-chk-fill: #FDB022;
+  --v-jdg: #FDE272; --v-jdg-bg: rgba(234,170,8,0.12);  --v-jdg-line: rgba(234,170,8,0.30);  --v-jdg-fill: #FAC515;
+  --v-adv: #CBD2DC; --v-adv-bg: rgba(152,162,179,0.14); --v-adv-line: rgba(152,162,179,0.28); --v-adv-fill: #7D8899;
+  --v-ok:  #75E0A7; --v-ok-bg:  rgba(23,178,106,0.14); --v-ok-line:  rgba(23,178,106,0.30); --v-ok-fill:  #47CD89;
+"""
+
+_DARK_PLACEHOLDER = "/*__LP_DARK_TOKENS__*/"
+
+
+def _current_theme_type() -> str | None:
+    """Streamlit이 알려 주는 현재 테마('light'/'dark'). 모르면 None."""
+    try:
+        ctx = getattr(st, "context", None)
+        value = getattr(getattr(ctx, "theme", None), "type", None)
+    except Exception:
+        return None
+    return value if value in ("light", "dark") else None
+
+
+def build_css(theme_type: str | None = None) -> str:
+    """테마 종류에 맞춘 CSS 문자열.
+
+    - 'dark': 어두운 토큰을 :root에 바로 넣는다 (OS 설정과 무관하게 Streamlit 선택을 따름)
+    - 'light': 밝은 토큰만 (OS가 어두워도 덮어쓰지 않음)
+    - None: 테마를 모를 때 — prefers-color-scheme 미디어 쿼리로 대체
+    """
+    if theme_type == "dark":
+        dark = ":root {" + _DARK_TOKENS + "}"
+    elif theme_type == "light":
+        dark = ""
+    else:
+        dark = "@media (prefers-color-scheme: dark) {\n  :root {" + _DARK_TOKENS + "  }\n}"
+    return _CSS.replace(_DARK_PLACEHOLDER, dark)
+
+
 def apply_theme() -> None:
-    """디자인 시스템 CSS를 주입한다. set_page_config 직후 1회 호출한다."""
-    st.markdown(_CSS, unsafe_allow_html=True)
+    """디자인 시스템 CSS를 주입한다. set_page_config 직후 매 실행마다 호출한다.
+
+    표(st.dataframe Styler)가 st.context.theme.type을 따르므로 lp-* 토큰도 같은
+    판정을 따라야 사용자가 Streamlit 메뉴에서 테마를 바꿨을 때 어긋나지 않는다.
+    """
+    st.markdown(build_css(_current_theme_type()), unsafe_allow_html=True)
 
 
 def render_brand_header(subtitle: str = "") -> None:
@@ -390,7 +472,7 @@ def render_brand_header(subtitle: str = "") -> None:
         f'<span class="lp-mark">{_MARK_SVG}</span>'
         '<div class="lp-hero-text">'
         '<div class="lp-hero-row">'
-        '<span class="lp-hero-title">생기부 도우미</span>'
+        '<h1 class="lp-hero-title">생기부 도우미</h1>'
         '<span class="lp-hero-tag">학교생활기록부 검토·작성</span>'
         "</div>"
         f"{sub}"
@@ -407,6 +489,18 @@ def render_step(n: int | str, title: str, container=None) -> None:
         f'<span class="lp-step-n">{html.escape(str(n))}</span>'
         f'<h3 class="lp-step-t">{html.escape(title)}</h3>'
         "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_sub(text: str, container=None) -> None:
+    """단계 안 소제목(15px/600, 흐린 글자). 이모지 없이 짧게 쓴다.
+
+    h4 대신 role=heading을 쓴다 — 원시 h태그는 Streamlit이 앵커 링크를 붙이기 때문.
+    """
+    target = container if container is not None else st
+    target.markdown(
+        f'<p class="lp-sub" role="heading" aria-level="4">{html.escape(text)}</p>',
         unsafe_allow_html=True,
     )
 

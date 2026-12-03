@@ -18,20 +18,27 @@ pd = lazy_module("pandas")
 # ──────────────────────────────────────────────
 # 엑셀·한셀·구글 시트는 =, +, -, @, 탭, CR 로 시작하는 셀을 수식으로 해석할 수 있다.
 # 학생 본문·Gemini 응답·파일명이 셀에 그대로 들어가므로 내보내기 직전에 무력화한다.
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# 전각 ＝(FF1D) ＋(FF0B) －(FF0D) ＠(FF20): 일본어/한국어 IME 환경 엑셀은 전각 '＝'로 시작하는
+# 입력을 수식으로 바꾸는 경우가 있고, 일부 스프레드시트는 가져올 때 NFKC 정규화를 한다.
+# 텍스트 셀 앞에 작은따옴표 하나가 붙는 비용뿐이라 보수적으로 함께 막는다.
+_FULLWIDTH_PREFIXES = (chr(0xFF1D), chr(0xFF0B), chr(0xFF0D), chr(0xFF20))
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r") + _FULLWIDTH_PREFIXES
 # 앞쪽 공백: 일반 공백 + 전각 공백(U+3000) + NBSP(U+00A0). 보이지 않는 문자는 chr로 적는다.
 _LEADING_WS = " " + chr(0x3000) + chr(0x00A0)
+# 단독 기호는 빈 값 자리표시일 뿐 수식이 아니다
+_PLACEHOLDERS = ("-", "+", chr(0xFF0D), chr(0xFF0B))
 
 
 def neutralize_cell(v):
     """문자열이 (앞 공백 뒤) 수식 시작 문자로 시작하면 작은따옴표를 붙여 텍스트로 만든다.
 
+    반각 = + - @ 탭 CR 과 전각 ＝ ＋ － ＠ 를 수식 시작 문자로 본다.
     문자열이 아닌 값(숫자·None 등)은 그대로 둔다 — 숫자 열의 음수는 건드리지 않는다.
     """
     if not isinstance(v, str):
         return v
     stripped = v.lstrip(_LEADING_WS)
-    if stripped in ("-", "+"):
+    if stripped in _PLACEHOLDERS:
         return v  # 빈 값 자리표시 '-'는 수식이 아니다
     if stripped.startswith(_FORMULA_PREFIXES) or v.startswith(("\t", "\r")):
         return "'" + v
@@ -52,6 +59,17 @@ def safe_csv_bytes(df: pd.DataFrame) -> bytes:
     """수식 주입을 무력화한 CSV(utf-8-sig, 인덱스 없음) 바이트."""
     return neutralize_df(df).to_csv(index=False).encode("utf-8-sig")
 
+
+def safe_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Sheet1") -> bytes:
+    """수식 주입을 무력화한 단일 시트 엑셀(.xlsx, 인덱스 없음) 바이트.
+
+    app.py 등에서 DataFrame을 직접 to_excel 하지 말고 이 함수를 쓴다.
+    """
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        neutralize_df(df).to_excel(writer, sheet_name=sheet_name[:31] or "Sheet1", index=False)
+    return buf.getvalue()
+
 # ──────────────────────────────────────────────
 # 하이라이트 렌더링 / 분량 표시
 # ──────────────────────────────────────────────
@@ -60,6 +78,10 @@ HIGHLIGHT_STYLE_CAUTION = (
     "background-color: #fff3cd; color: #856404; font-weight: bold; "
     "border-bottom: 2px solid #ffc107;"
 )
+# 테마(CSS)가 속성 선택자 대신 클래스로 하이라이트를 꾸밀 수 있게 붙이는 클래스.
+# 인라인 style은 호환을 위해 그대로 둔다(테마 CSS가 없으면 인라인 스타일로 보임).
+HIGHLIGHT_CLASS = "lp-hl-ban"
+HIGHLIGHT_CLASS_CAUTION = "lp-hl-chk"
 
 
 def highlight_text(
@@ -83,12 +105,13 @@ def highlight_text(
     for m in re.finditer(pattern, original):
         matched = m.group()
         parts.append(html.escape(original[last : m.start()]))
-        style = (
-            HIGHLIGHT_STYLE_CAUTION
-            if severities.get(matched) == "주의"
-            else HIGHLIGHT_STYLE
+        if severities.get(matched) == "주의":
+            cls, style = HIGHLIGHT_CLASS_CAUTION, HIGHLIGHT_STYLE_CAUTION
+        else:
+            cls, style = HIGHLIGHT_CLASS, HIGHLIGHT_STYLE
+        parts.append(
+            f'<span class="{cls}" style="{style}">{html.escape(matched)}</span>'
         )
-        parts.append(f'<span style="{style}">{html.escape(matched)}</span>')
         last = m.end()
     parts.append(html.escape(original[last:]))
 
@@ -360,3 +383,101 @@ def build_neis_workbook(batch: list[dict], neis_limit: int = 0) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         neutralize_df(df).to_excel(writer, sheet_name="나이스 입력", index=False)
     return buf.getvalue()
+
+
+# ──────────────────────────────────────────────
+# 명렬표 왕복(roundtrip): 원본 명렬표에 수정본 열 덧붙이기
+# ──────────────────────────────────────────────
+ROUNDTRIP_COLS = ("수정본", "NEIS 바이트", "상태")
+
+
+def _blank(v) -> bool:
+    if v is None:
+        return True
+    try:
+        if pd.isna(v):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return not str(v).strip()
+
+
+def _free_col(df, label: str) -> str:
+    """원본에 같은 이름 열이 있으면 ' (생성)'을 붙여 겹치지 않게 한다."""
+    col = label
+    while col in df.columns:
+        col += " (생성)"
+    return col
+
+
+def build_roster_roundtrip(
+    df: pd.DataFrame,
+    batch: list[dict],
+    text_col: str,
+    name_col: str | None = None,
+) -> pd.DataFrame:
+    """원본 명렬표 DataFrame 오른쪽에 수정본 / NEIS 바이트 / 상태 열을 덧붙인 사본을 돌려준다.
+
+    - 원본 행 순서·빈 행·다른 열은 그대로 유지한다(교사가 원래 파일 그대로 다시 쓰도록).
+    - 행↔batch 대응: name_col이 있으면 parse_roster_table과 같은 규칙(빈 이름/내용 제외,
+      중복 이름 순번)으로 만든 이름을 batch의 name과 맞춘다. 없으면 원문(strip)이 batch의
+      text와 같은 항목을 위에서부터 차례로 짝짓는다.
+    - 상태: 수정됨 / 변경 없음 / 오류: … / 미처리 / 빈 행
+    - NEIS 바이트는 수정본(없으면 원문) 기준. 빈 행은 빈 값.
+    xlsx/csv로 내보낼 때는 safe_xlsx_bytes / safe_csv_bytes를 거친다(수식 주입 방지).
+    """
+    from core.parsing import unique_names
+
+    batch = batch or []
+    out = df.copy()
+    n = len(out)
+    revised_col: list = [""] * n
+    bytes_col: list = [None] * n
+    status_col: list = ["빈 행"] * n
+
+    # 각 행이 명렬표 처리 대상인지 / 대응 batch 항목
+    included: list[int] = []
+    for pos in range(n):
+        row = out.iloc[pos]
+        if _blank(row[text_col]) or (name_col is not None and _blank(row[name_col])):
+            continue
+        included.append(pos)
+
+    matched: dict[int, dict] = {}
+    if name_col is not None:
+        names = unique_names([str(out.iloc[p][name_col]).strip() for p in included])
+        by_name = {}
+        for b in batch:
+            by_name.setdefault(b.get("name", ""), b)
+        for pos, nm in zip(included, names):
+            if nm in by_name:
+                matched[pos] = by_name[nm]
+    else:
+        queue: dict[str, list[dict]] = {}
+        for b in batch:
+            queue.setdefault(str(b.get("text", "")).strip(), []).append(b)
+        for pos in included:
+            key = str(out.iloc[pos][text_col]).strip()
+            if queue.get(key):
+                matched[pos] = queue[key].pop(0)
+
+    for pos in included:
+        original = str(out.iloc[pos][text_col]).strip()
+        b = matched.get(pos)
+        if b is None:
+            status_col[pos] = "미처리"
+            bytes_col[pos] = neis_bytes(original)
+            continue
+        if b.get("error"):
+            status_col[pos] = f"오류: {b.get('error')}"
+            bytes_col[pos] = neis_bytes(original)
+            continue
+        revised = b.get("revised") or ""
+        content = revised or original
+        revised_col[pos] = revised
+        bytes_col[pos] = neis_bytes(content)
+        status_col[pos] = "수정됨" if revised and revised.strip() != original else "변경 없음"
+
+    for label, values in zip(ROUNDTRIP_COLS, (revised_col, bytes_col, status_col)):
+        out[_free_col(out, label)] = values
+    return out

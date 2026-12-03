@@ -11,7 +11,13 @@ import re
 
 from core.ocr import UNCERTAIN_MARK
 from core.rulebook import RULEBOOK, apply_exceptions, rule_id_for_finding
-from core.rules import collect_style_issues
+from core.rules import (
+    HINT_RULE_IDS,
+    RULE_PATTERNS,
+    collect_style_issues,
+    rule_based_filter,
+    rule_spans_for_word,
+)
 
 VERDICT_BANNED = "기재 불가"
 VERDICT_CHECK = "확인 필요"
@@ -84,6 +90,31 @@ def _find_all(text: str, word: str, lo: int = 0, hi: int | None = None) -> list[
         out.append(i)
         i = text.find(word, i + len(word), hi)
     return out
+
+
+# 규칙 기반 검출(core.rules)이 낼 수 있는 rule_id — 사용자 금칙어는 모든 위치가 맞으므로 제외
+_RULE_IDS = frozenset(r for *_x, r in RULE_PATTERNS) | {"thesis_record"} | HINT_RULE_IDS
+_AI_SOURCE = "Gemini 심사"
+
+
+def _is_rule_finding(f: dict) -> bool:
+    return f.get("source") != _AI_SOURCE and f.get("rule_id") in _RULE_IDS
+
+
+def _span_positions(text: str, f: dict, word: str, lo: int) -> list[int] | None:
+    """검출 결과에 붙은 위치(spans)를 원문 시작 위치 목록으로 바꾼다.
+
+    spans는 검사한 본문(과목 분리 시 과목 본문) 기준이라 과목 시작 lo 또는 0을 더해 보고,
+    모든 위치에서 원문 글자가 검출 단어와 같을 때만 쓴다. 쓸 수 없으면 None(→ 낱말 재탐색).
+    """
+    spans = rule_spans_for_word(f)
+    if not spans:
+        return None
+    for base in dict.fromkeys((lo, 0)):
+        pos = sorted({base + s for s, _e in spans})
+        if all(text[p : p + len(word)] == word for p in pos):
+            return pos
+    return None
 
 
 def _segment_ranges(text: str, segments) -> list[tuple[str, int, int]]:
@@ -165,6 +196,27 @@ def build_issue_report(
             }
         )
 
+    rule_pos_cache: dict[tuple[int, int], dict[str, set[int]]] = {}
+
+    def rule_positions(lo: int, hi: int) -> dict[str, set[int]]:
+        """text[lo:hi]에 규칙 검사를 다시 돌린 {검출 단어: 원문 시작 위치 집합}."""
+        key = (lo, hi)
+        if key not in rule_pos_cache:
+            out: dict[str, set[int]] = {}
+            for rf in rule_based_filter(text[lo:hi]):
+                out.setdefault(rf["word"], set()).update(lo + s for s, _e in rule_spans_for_word(rf))
+            rule_pos_cache[key] = out
+        return rule_pos_cache[key]
+
+    # 같은 단어가 규칙·Gemini 검출에 여러 번 나오면 위치 탐색을 한 번만 한다 (결과 동일).
+    find_cache: dict[tuple, list[int]] = {}
+
+    def find_all_cached(word: str, lo: int = 0, hi: int | None = None) -> list[int]:
+        key = (word, lo, len(text) if hi is None else hi)
+        if key not in find_cache:
+            find_cache[key] = _find_all(text, word, key[1], key[2])
+        return find_cache[key]
+
     # 1) 기재금지 검출
     for f in findings or []:
         word = (f.get("word") or "").strip()
@@ -183,9 +235,20 @@ def build_issue_report(
                 if subj == f_subject:
                     lo, hi = s, e
                     break
-        positions = _find_all(text, word, lo, hi)
-        if not positions and (lo, hi) != (0, len(text)):
-            positions = _find_all(text, word)
+        positions = _span_positions(text, f, word, lo)
+        if positions is None:
+            positions = find_all_cached(word, lo, hi)
+            if not positions and (lo, hi) != (0, len(text)):
+                positions = find_all_cached(word)
+            if len(positions) > 1 and _is_rule_finding(f):
+                # 규칙 검출인데 위치 정보가 없거나 맞지 않으면(마스킹한 본문으로 검사한 경우 등)
+                # 원문으로 규칙을 다시 돌려 실제로 검출된 위치만 남긴다
+                # ('대회의실' 안의 '대회'처럼 규칙이 제외한 부분 일치를 행으로 만들지 않음).
+                valid = rule_positions(lo, hi).get(word)
+                if valid:
+                    kept = [p for p in positions if p in valid]
+                    if kept:
+                        positions = kept
         if not positions:
             verdict, exception, excluded = apply_exceptions(
                 rule_id, base_verdict, word, text, -1, -1, f_subject
@@ -243,7 +306,7 @@ def build_issue_report(
             continue
         correct = (p.get("correct") or "").strip()
         problem = p.get("reason") or "오탈자·맞춤법 오류"
-        for pos in _find_all(text, wrong):
+        for pos in find_all_cached(wrong):
             end = pos + len(wrong)
             if any(pos < e2 and s2 < end for s2, e2 in local_spelling_spans):
                 continue

@@ -9,7 +9,8 @@ Gemini 호출이 실패해도(키 오류·크레딧 소진·할당량·네트워
 import json
 
 from core.masking import apply_mask, remove_mask
-from core.rules import rule_based_filter
+from core.rulebook import SEVERITY_CHECK, rules_only_severity
+from core.rules import is_hint, rule_based_filter
 from core.security import safe_error
 
 RULE_SOURCE = "규칙 기반"
@@ -22,9 +23,17 @@ AI_FAIL_CAPTION = "이 결과에는 AI 판단이 포함되지 않았습니다."
 _JSON_FAIL_MESSAGE = "Gemini 응답을 JSON으로 파싱하지 못했습니다. 다시 시도해 주세요."
 
 
-def rule_findings_for_review(text: str, custom_words, rule_findings=None) -> list[dict]:
-    """규칙 기반 검출을 검토 결과 형식(severity='주의', source='규칙 기반')으로 바꾼다.
+def _rule_severity(item: dict) -> str:
+    if is_hint(item):
+        return SEVERITY_CHECK
+    return rules_only_severity(item.get("rule_id", ""), item.get("word", ""))
 
+
+def rule_findings_for_review(text: str, custom_words, rule_findings=None) -> list[dict]:
+    """규칙 기반 검출을 검토 결과 형식(source='규칙 기반')으로 바꾼다.
+
+    severity는 기본 '주의'(→ 확인 필요)이고, 공인어학시험·특허 출원처럼 rulebook에 'definite'로
+    표시된 명백한 금지 규칙만 '위반'(→ 기재 불가)이다. 교사 판단 힌트는 항상 '주의'.
     같은 word는 하나로 합친다(뒤의 항목이 앞을 덮어쓰되 첫 등장 순서는 유지).
     rule_findings가 주어지면 다시 계산하지 않고 그대로 쓴다.
     """
@@ -32,7 +41,7 @@ def rule_findings_for_review(text: str, custom_words, rule_findings=None) -> lis
         rule_findings = rule_based_filter(text, custom_words)
     merged: dict[str, dict] = {}
     for item in rule_findings:
-        merged[item["word"]] = {**item, "severity": "주의", "source": RULE_SOURCE}
+        merged[item["word"]] = {**item, "severity": _rule_severity(item), "source": RULE_SOURCE}
     return list(merged.values())
 
 
@@ -44,12 +53,22 @@ def merge_findings(rule_items: list[dict], gemini_items: list[dict]) -> list[dic
     return list(merged.values())
 
 
+_SPAN_FIELDS = ("start", "end", "spans")
+
+
 def unmask_findings(findings: list[dict], mask_map) -> list[dict]:
-    """결과 필드의 마스킹 토큰을 원래 단어로 복원한다 (제자리 수정 후 반환)."""
+    """결과 필드의 마스킹 토큰을 원래 단어로 복원한다 (제자리 수정 후 반환).
+
+    마스킹 맵이 있으면 규칙 검출 위치(start·end·spans)는 마스킹 본문 기준이라 원문과 어긋날 수
+    있으므로 지운다 — 오류 리포트가 원문에서 위치를 다시 찾는다.
+    """
     for f in findings:
         for k in _UNMASK_FIELDS:
             if f.get(k):
                 f[k] = remove_mask(f[k], mask_map)
+        if mask_map:
+            for k in _SPAN_FIELDS:
+                f.pop(k, None)
     return findings
 
 

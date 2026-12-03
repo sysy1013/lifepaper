@@ -54,6 +54,9 @@ def test_highlight_severities_produce_both_style_variants():
     # 위반 스타일(빨강/노랑 배경)과 주의 스타일(연노랑)이 모두 나타난다.
     assert "background-color: yellow" in out
     assert HIGHLIGHT_STYLE_CAUTION in out
+    # 테마용 클래스도 함께 붙는다.
+    assert 'class="lp-hl-ban"' in out
+    assert 'class="lp-hl-chk"' in out
 
 
 def test_highlight_default_severity_uses_violation_style():
@@ -61,6 +64,7 @@ def test_highlight_default_severity_uses_violation_style():
     out = highlight_text("주의어 포함", ["주의어"])
     assert "background-color: yellow" in out
     assert HIGHLIGHT_STYLE_CAUTION not in out
+    assert 'class="lp-hl-ban"' in out and "lp-hl-chk" not in out
 
 
 def test_findings_to_df_column_names():

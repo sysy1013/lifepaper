@@ -51,8 +51,64 @@ def _parse_hwp_body_text(data: bytes) -> str:
     return "".join(out)
 
 
+# ──────────────────────────────────────────────
+# 압축 폭탄(decompression bomb) 방어 한도
+# ──────────────────────────────────────────────
+# 생기부 원문 파일은 보통 수백 KB 이하다. 아래 한도는 정상 문서를 넉넉히 통과시키되,
+# 100KB → 100MB+ 로 부풀어 서버 메모리를 고갈시키는 파일을 막는다.
+# (테스트는 이 상수들을 monkeypatch로 낮춰 작은 파일로 검증한다.)
+MAX_DECOMPRESSED_BYTES = 20 * 1024 * 1024  # HWP 섹션 합계 / ZIP 엔트리 합계
+MAX_ZIP_ENTRIES = 2000
+MAX_COMPRESSION_RATIO = 200  # 전체 해제 크기 / 압축 크기
+_RATIO_CHECK_MIN_BYTES = 1 * 1024 * 1024  # 이보다 작으면 압축률은 보지 않는다
+MAX_PDF_PAGES = 50
+MAX_EXTRACT_CHARS = 1_000_000  # 추출 텍스트 누적 상한(초과분은 잘라낸다)
+
+_TOO_BIG_MSG = (
+    "파일 압축을 풀면 크기가 너무 커서 읽을 수 없습니다(압축 폭탄 의심). "
+    "내용만 복사해 붙여 넣거나 파일을 나눠서 올려 주세요."
+)
+
+
+def _inflate_limited(raw: bytes, limit: int) -> bytes:
+    """raw deflate(-15) 스트림을 최대 limit 바이트까지만 푼다. 넘치면 ValueError."""
+    d = zlib.decompressobj(-15)
+    out = d.decompress(raw, max(1, limit))
+    if d.unconsumed_tail:
+        raise ValueError(_TOO_BIG_MSG)
+    return out
+
+
+def _check_zip(zf: zipfile.ZipFile) -> None:
+    """ZIP 기반 문서(hwpx/docx)의 엔트리 수·해제 합계·압축률을 검사한다."""
+    infos = zf.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise ValueError(
+            f"파일 안의 항목이 너무 많습니다({len(infos):,}개). 손상되었거나 비정상적인 파일입니다."
+        )
+    total = sum(max(0, i.file_size) for i in infos)
+    if total > MAX_DECOMPRESSED_BYTES:
+        raise ValueError(_TOO_BIG_MSG)
+    compressed = sum(max(0, i.compress_size) for i in infos)
+    if total >= _RATIO_CHECK_MIN_BYTES and total > MAX_COMPRESSION_RATIO * max(1, compressed):
+        raise ValueError(_TOO_BIG_MSG)
+
+
+def _read_zip_entry(zf: zipfile.ZipFile, name: str, budget: list[int]) -> bytes:
+    """엔트리를 남은 예산(budget[0]) 이하로만 읽는다. 헤더 크기를 속인 파일도 막는다."""
+    with zf.open(name) as f:
+        data = f.read(budget[0] + 1)
+    if len(data) > budget[0]:
+        raise ValueError(_TOO_BIG_MSG)
+    budget[0] -= len(data)
+    return data
+
+
 def extract_hwp_text(file_bytes: bytes) -> str:
-    """HWP(한글 5.0) 파일에서 본문 텍스트를 추출한다. 실패 시 미리보기(PrvText)로 대체."""
+    """HWP(한글 5.0) 파일에서 본문 텍스트를 추출한다. 실패 시 미리보기(PrvText)로 대체.
+
+    압축 섹션은 합계 MAX_DECOMPRESSED_BYTES까지만 풀고, 넘치면 ValueError.
+    """
     ole = olefile.OleFileIO(io.BytesIO(file_bytes))
     try:
         file_header = ole.openstream("FileHeader").read()
@@ -63,10 +119,14 @@ def extract_hwp_text(file_bytes: bytes) -> str:
             key=lambda e: int(re.sub(r"\D", "", e[1]) or 0),
         )
         texts = []
+        budget = MAX_DECOMPRESSED_BYTES
         for entry in sections:
             raw = ole.openstream(entry).read()
             if compressed:
-                raw = zlib.decompress(raw, -15)
+                raw = _inflate_limited(raw, budget)
+            elif len(raw) > budget:
+                raise ValueError(_TOO_BIG_MSG)
+            budget -= len(raw)
             texts.append(_parse_hwp_body_text(raw))
 
         body = "\n".join(t for t in texts if t.strip())
@@ -80,16 +140,33 @@ def extract_hwp_text(file_bytes: bytes) -> str:
         ole.close()
 
 
+_HWPX_SECTION_RE = re.compile(r"Contents/section(\d+)\.xml$")
+_HWPX_LINEBREAK_RE = re.compile(r"<(?:\w+:)?lineBreak\b[^>]*>")
+_HWPX_TAB_RE = re.compile(r"<(?:\w+:)?tab\b[^>]*>")
+_HWPX_PARA_END_RE = re.compile(r"</(?:\w+:)?p>")
+
+
 def extract_hwpx_text(file_bytes: bytes) -> str:
-    """HWPX(OWPML) 파일에서 본문 텍스트를 추출한다."""
+    """HWPX(OWPML) 파일에서 본문 텍스트를 추출한다.
+
+    섹션은 번호(정수) 순서로 읽는다(section10이 section2 뒤). 문단 끝은 줄바꿈,
+    lineBreak는 줄바꿈, tab은 공백으로 바꾼 뒤 태그를 지운다.
+    """
     with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
-        section_names = sorted(
-            n for n in zf.namelist() if re.match(r"Contents/section\d+\.xml", n)
-        )
+        _check_zip(zf)
+        sections = []
+        for n in zf.namelist():
+            m = _HWPX_SECTION_RE.match(n)
+            if m:
+                sections.append((int(m.group(1)), n))
+        sections.sort()
+        budget = [MAX_DECOMPRESSED_BYTES]
         texts = []
-        for name in section_names:
-            xml = zf.read(name).decode("utf-8", errors="ignore")
-            xml = re.sub(r"</hp:p>", "\n", xml)
+        for _, name in sections:
+            xml = _read_zip_entry(zf, name, budget).decode("utf-8", errors="ignore")
+            xml = _HWPX_LINEBREAK_RE.sub("\n", xml)
+            xml = _HWPX_TAB_RE.sub(" ", xml)
+            xml = _HWPX_PARA_END_RE.sub("\n", xml)
             texts.append(re.sub(r"<[^>]+>", "", xml))
         return html.unescape("\n".join(texts))
 
@@ -97,16 +174,27 @@ def extract_hwpx_text(file_bytes: bytes) -> str:
 def extract_docx_text(data: bytes) -> str:
     """DOCX(Word) 파일의 word/document.xml에서 본문 텍스트를 추출한다.
 
-    w:p 문단 내 w:t 런(run)들을 이어 붙이고, 문단은 줄바꿈으로 구분한다.
+    w:p 문단 내 런(w:r)의 w:t를 이어 붙이고(w:br/w:cr → 줄바꿈, w:tab → 공백),
+    문단은 줄바꿈으로 구분한다. 문단 속성(w:pPr/w:tabs)의 탭 정의는 무시한다.
     """
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        xml = zf.read("word/document.xml")
+        _check_zip(zf)
+        xml = _read_zip_entry(zf, "word/document.xml", [MAX_DECOMPRESSED_BYTES])
     root = ET.fromstring(xml)
+    t_tag, br_tag, cr_tag, tab_tag = (f"{ns}t", f"{ns}br", f"{ns}cr", f"{ns}tab")
     paragraphs = []
     for para in root.iter(f"{ns}p"):
-        runs = [t.text or "" for t in para.iter(f"{ns}t")]
-        paragraphs.append("".join(runs))
+        parts: list[str] = []
+        for run in para.iter(f"{ns}r"):
+            for child in run:
+                if child.tag == t_tag:
+                    parts.append(child.text or "")
+                elif child.tag in (br_tag, cr_tag):
+                    parts.append("\n")
+                elif child.tag == tab_tag:
+                    parts.append(" ")
+        paragraphs.append("".join(parts))
     return "\n".join(paragraphs).rstrip()
 
 
@@ -137,6 +225,24 @@ def ocr_available() -> bool:
     return shutil.which("tesseract") is not None
 
 
+def _ocr_max_pixels() -> int:
+    from core.ocr import MAX_IMAGE_PIXELS
+
+    return MAX_IMAGE_PIXELS
+
+
+def _safe_render_dpi(width_pt: float, height_pt: float, dpi: int, max_pixels: int) -> int:
+    """페이지(포인트 단위)를 dpi로 렌더링한 픽셀 수가 max_pixels를 넘지 않도록 dpi를 낮춘다.
+
+    거대한 페이지 크기를 선언한 PDF가 수 GB 픽스맵을 만드는 것을 막는다. 최소 1dpi.
+    """
+    w_in = max(float(width_pt), 1.0) / 72.0
+    h_in = max(float(height_pt), 1.0) / 72.0
+    if w_in * h_in * dpi * dpi <= max_pixels:
+        return dpi
+    return max(1, int((max_pixels / (w_in * h_in)) ** 0.5))
+
+
 def ocr_pdf_text(data: bytes, max_pages: int = 10, dpi: int = 200) -> str:
     """스캔(이미지) PDF를 페이지별로 렌더링해 로컬 OCR로 글자를 읽는다.
 
@@ -152,9 +258,12 @@ def ocr_pdf_text(data: bytes, max_pages: int = 10, dpi: int = 200) -> str:
     from PIL import Image
 
     texts: list[str] = []
+    max_pixels = _ocr_max_pixels()
     with fitz.open(stream=data, filetype="pdf") as doc:
-        for page_no in range(min(max_pages, doc.page_count)):
-            pix = doc[page_no].get_pixmap(dpi=dpi)
+        for page_no in range(min(max_pages, MAX_PDF_PAGES, doc.page_count)):
+            page = doc[page_no]
+            page_dpi = _safe_render_dpi(page.rect.width, page.rect.height, dpi, max_pixels)
+            pix = page.get_pixmap(dpi=page_dpi)
             with Image.open(io.BytesIO(pix.tobytes("png"))) as img:
                 try:
                     page_text = pytesseract.image_to_string(
@@ -180,7 +289,16 @@ def extract_pdf_text(data: bytes) -> str:
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
-    text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+    # 앞쪽 MAX_PDF_PAGES쪽만, 누적 MAX_EXTRACT_CHARS자까지만 읽는다(초과분은 버림).
+    chunks: list[str] = []
+    total = 0
+    for i, page in enumerate(reader.pages):
+        if i >= MAX_PDF_PAGES or total >= MAX_EXTRACT_CHARS:
+            break
+        chunk = page.extract_text() or ""
+        chunks.append(chunk)
+        total += len(chunk) + 1
+    text = "\n".join(chunks)[:MAX_EXTRACT_CHARS].strip()
     if len(text) >= _PDF_TEXT_MIN_CHARS:
         return text
 
@@ -201,23 +319,82 @@ def extract_pdf_text(data: bytes) -> str:
     )
 
 
+class ExtractedText(str):
+    """추출 결과 문자열 + 부가 정보. str을 그대로 상속하므로 기존 호출부는 바뀌지 않는다.
+
+    - encoding: 텍스트 파일을 읽은 인코딩(그 외 형식은 "")
+    - lossy: 디코딩 중 깨진 바이트를 U+FFFD로 대체했으면 True (교사 안내용 경고 플래그)
+    """
+
+    encoding: str = ""
+    lossy: bool = False
+
+    def __new__(cls, value: str, encoding: str = "", lossy: bool = False):
+        obj = super().__new__(cls, value)
+        obj.encoding = encoding
+        obj.lossy = lossy
+        return obj
+
+
+_REPLACEMENT = chr(0xFFFD)
+
+
+def decode_text_bytes(data: bytes) -> tuple[str, str, bool]:
+    """텍스트 파일 바이트를 (문자열, 인코딩, 손실 여부)로 디코딩한다. 절대 예외를 내지 않는다.
+
+    순서: BOM(utf-8-sig / utf-16) → utf-8 → cp949 → 둘 중 깨진 글자가 적은 쪽을 replace로.
+    """
+    data = bytes(data or b"")
+    if data.startswith(b"\xef\xbb\xbf"):
+        s = data[3:].decode("utf-8", errors="replace")
+        return s, "utf-8-sig", _REPLACEMENT in s
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        s = data.decode("utf-16", errors="replace")
+        return s, "utf-16", _REPLACEMENT in s
+    # BOM 없는 UTF-16(영문이 섞이면 NUL 바이트가 많다). 보통 텍스트에는 NUL이 없다.
+    if len(data) >= 4 and len(data) % 2 == 0 and data.count(b"\x00") * 4 >= len(data):
+        le = data[1::2].count(b"\x00") >= data[0::2].count(b"\x00")
+        enc = "utf-16-le" if le else "utf-16-be"
+        s = data.decode(enc, errors="replace")
+        return s, enc, _REPLACEMENT in s
+    for enc in ("utf-8", "cp949"):
+        try:
+            return data.decode(enc), enc, False
+        except UnicodeDecodeError:
+            pass
+    u = data.decode("utf-8", errors="replace")
+    c = data.decode("cp949", errors="replace")
+    if c.count(_REPLACEMENT) < u.count(_REPLACEMENT):
+        return c, "cp949", True
+    return u, "utf-8", True
+
+
+def _clean_extracted(text: str) -> str:
+    """BOM·제로폭 문자·제어 문자 등 보이지 않는 문자를 지운다(보이는 글자는 그대로)."""
+    from core.textclean import strip_invisible
+
+    return strip_invisible(text or "")
+
+
 def read_uploaded_file(uploaded_file) -> str:
-    """업로드 파일의 확장자에 따라 텍스트를 추출한다."""
+    """업로드 파일의 확장자에 따라 텍스트를 추출한다.
+
+    반환값은 str 하위 클래스 ExtractedText(.encoding/.lossy 속성)다. 보이지 않는 문자는 제거한다.
+    텍스트 파일은 어떤 인코딩이어도 예외 없이 읽고, 깨진 바이트가 있으면 lossy=True.
+    """
     name = uploaded_file.name.lower()
     # read()는 재실행 시 포인터가 끝에 있어 빈 값이 될 수 있으므로 getvalue() 사용
     data = uploaded_file.getvalue()
     if name.endswith(".hwp"):
-        return extract_hwp_text(data)
+        return ExtractedText(_clean_extracted(extract_hwp_text(data)))
     if name.endswith(".hwpx"):
-        return extract_hwpx_text(data)
+        return ExtractedText(_clean_extracted(extract_hwpx_text(data)))
     if name.endswith(".docx"):
-        return extract_docx_text(data)
+        return ExtractedText(_clean_extracted(extract_docx_text(data)))
     if name.endswith(".pdf"):
-        return extract_pdf_text(data)
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return data.decode("cp949")
+        return ExtractedText(_clean_extracted(extract_pdf_text(data)))
+    text, enc, lossy = decode_text_bytes(data)
+    return ExtractedText(_clean_extracted(text), encoding=enc, lossy=lossy)
 
 
 # ──────────────────────────────────────────────
@@ -227,13 +404,34 @@ def read_uploaded_file(uploaded_file) -> str:
 # 공백이 들어간 과목명도 있으므로 공백으로 이어진 낱말 묶음까지 허용한다.
 # 학생부 캡처 전사본은 '(1학기)과목명: 내용'처럼 학기 접두가 붙을 수 있다 → 접두는 허용하되
 # 반환 과목명에서는 제외한다(학기는 따로 보관하지 않음).
+# 전각 괄호·콜론('（1학기）국어：')도 허용한다. 낱말 끝의 라틴 로마숫자·숫자('수학I', '영어II')와
+# 대문자 약어 낱말('AI 수학')도 허용하되, 과목명에는 한글이 반드시 하나 이상 있어야 한다.
+_SUBJ_TOKEN = r"(?:[가-힣Ⅰ-Ⅻ·]{1,12}(?:[IVX]{1,4}|[0-9]{1,2})?|[A-Z]{1,4})"
 _SUBJECT_HEADER_RE = re.compile(
-    r"^(?:\([1-4]학기\)[ \t]*)?"
-    r"([가-힣Ⅰ-Ⅻ·]{1,12}(?: [가-힣Ⅰ-Ⅻ·]{1,12}){0,3}):\s*(?=\S)",
+    r"^(?:[(（][1-4]학기[)）][ \t]*)?"
+    rf"({_SUBJ_TOKEN}(?: {_SUBJ_TOKEN}){{0,3}})[:：]\s*(?=\S)",
     re.MULTILINE,
 )
 _SUBJECT_NAME_MIN = 2
 _SUBJECT_NAME_MAX = 15
+_HANGUL_RE = re.compile(r"[가-힣]")
+# 본문 속 소제목('주제: …', '느낀점: …')은 과목 헤더가 아니다 → 앞 과목 본문에 남긴다.
+_NON_SUBJECT_LABELS = frozenset(
+    {
+        "주제", "목표", "결론", "느낀점", "느낀 점", "배운점", "배운 점", "소감",
+        "동기", "방법", "과정", "결과", "참고", "출처", "예시", "비고", "질문", "답변",
+        "탐구 주제", "탐구 동기", "탐구 과정", "탐구 결과", "활동 내용", "후속 활동",
+    }
+)
+
+
+def _is_subject_header(m) -> bool:
+    name = m.group(1).strip()
+    return (
+        _SUBJECT_NAME_MIN <= len(name) <= _SUBJECT_NAME_MAX
+        and _HANGUL_RE.search(name) is not None
+        and name not in _NON_SUBJECT_LABELS
+    )
 
 
 def split_by_subject(text: str) -> list[tuple[str, str]]:
@@ -242,11 +440,7 @@ def split_by_subject(text: str) -> list[tuple[str, str]]:
     과목 헤더가 2개 미만이면 분리하지 않고 [("", text)]를 반환해
     기존 단일 텍스트 처리와 동일하게 동작한다.
     """
-    matches = [
-        m
-        for m in _SUBJECT_HEADER_RE.finditer(text or "")
-        if _SUBJECT_NAME_MIN <= len(m.group(1).strip()) <= _SUBJECT_NAME_MAX
-    ]
+    matches = [m for m in _SUBJECT_HEADER_RE.finditer(text or "") if _is_subject_header(m)]
     if len(matches) < 2:
         return [("", text)]
 
@@ -266,12 +460,28 @@ def file_stem(name: str) -> str:
 
 
 def unique_names(names: list[str]) -> list[str]:
-    """중복된 파일명(stem)에 순번을 붙여 위젯 key·ZIP 내 파일명 충돌을 방지한다."""
-    seen: Counter = Counter()
+    """중복된 파일명(stem)에 순번을 붙여 위젯 key·ZIP 내 파일명 충돌을 방지한다.
+
+    붙인 순번이 원래 있던 이름('김철수 (2)')과 겹치지 않도록 건너뛰므로 결과는 항상 모두 다르다.
+    각 이름의 첫 등장은 원래 이름을 그대로 쓴다.
+    """
+    reserved = set(names)
+    used: set = set()
+    counter: Counter = Counter()
     out = []
     for n in names:
-        seen[n] += 1
-        out.append(n if seen[n] == 1 else f"{n} ({seen[n]})")
+        if n not in used:
+            candidate = n
+        else:
+            k = max(counter[n], 1)
+            while True:
+                k += 1
+                candidate = f"{n} ({k})"
+                if candidate not in used and candidate not in reserved:
+                    break
+            counter[n] = k
+        used.add(candidate)
+        out.append(candidate)
     return out
 
 

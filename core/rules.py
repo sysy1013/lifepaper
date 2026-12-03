@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
 """규칙 기반 검출 / 문체 점검 / 유사도 검사 (API 불필요, 순수 로직)."""
 
+import bisect
 import difflib
 import re
+import unicodedata
 from collections import Counter
+
+from core.textclean import _CONTROL_RE as _TC_CONTROL_RE
+from core.textclean import _INVISIBLE_RE as _TC_INVISIBLE_RE
+from core.textclean import _SPECIAL_SPACE_RE as _TC_SPECIAL_SPACE_RE
 
 # 점검 기준 학년도 표시 (2027학년도 규정은 미반영)
 RULES_BASIS_LABEL = "2026학년도 기재요령(교육부훈령 제555호) 기준"
@@ -39,8 +45,17 @@ SIMILARITY_THRESHOLD = 0.55
 
 
 def neis_bytes(text: str) -> int:
-    """NEIS 기준 바이트 수 (한글 등 멀티바이트 문자 3바이트, 그 외 1바이트)."""
-    return sum(3 if ord(ch) > 127 else 1 for ch in text)
+    """NEIS 기준 바이트 수.
+
+    기재요령 p.208: 한글 1자=3Byte, 영문·숫자 1Byte, 엔터 1Byte.
+    - 줄바꿈은 CRLF·CR도 엔터 1번(1Byte)으로 센다(붙여넣기·Windows 줄바꿈 대비).
+    - ASCII 1Byte, 그 밖의 BMP 문자(한글·한자·'·' 등) 3Byte — 기재요령 표의 한글 기준을
+      일반 멀티바이트 문자에 그대로 적용(UTF-8 2Byte 문자도 3Byte로 보수적으로 셈).
+    - BMP 밖 문자(이모지 등, ord > 0xFFFF)는 UTF-8과 같이 4Byte로 센다(기재요령 명문 없음 —
+      과소 계산으로 한도를 넘기지 않도록 보수적으로 잡음).
+    """
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return sum(1 if ord(ch) < 128 else 4 if ord(ch) > 0xFFFF else 3 for ch in text)
 
 
 # ──────────────────────────────────────────────
@@ -49,14 +64,19 @@ def neis_bytes(text: str) -> int:
 RULE_PATTERNS = [
     # 공인어학성적 / 모의고사 성적 패턴 (예: TOEIC 900점, 국어 1등급, 백분위 98%)
     (
-        r"[A-Za-z가-힣]+\s*\d+\s*(?:점|급|등급|%)",
+        # 앞 lookbehind: 낱말 중간에서 매치를 다시 시도하지 않게 해 띄어쓰기 없는 긴 한글에서의
+        # O(n²) 역추적을 막는다(낱말 첫 글자부터 시작해도 같은 매치가 나오므로 결과 동일).
+        r"(?<![A-Za-z가-힣])[A-Za-z가-힣]+\s*\d+\s*(?:점|급|등급|%)",
         "성적/점수 표기 의심 (공인어학성적·모의고사 성적 기재 금지)",
         "기재요령: 공인어학시험·교외 성적·석차 기재 불가 (2026 기재요령 p.18-19)",
         "score",
     ),
     # 대표적인 공인어학시험 명칭
+    # 라틴 명칭은 영단어 일부('steps'의 teps, 'delete'의 dele)를 잡지 않게 알파벳 경계를 두고,
+    # 글자 사이를 띄운 우회 표기('T O E I C')도 잡는다. 한글 표기는 띄우면 일반어와 겹쳐 제외.
     (
-        r"(?:TOEIC|TOEFL|TEPS|IELTS|HSK|JLPT|JPT|DELE|DELF|G-?TELP|OPIc|토익|토플|텝스|아이엘츠)",
+        r"(?<![A-Za-z])(?:T\s?O\s?E\s?I\s?C|T\s?O\s?E\s?F\s?L|T\s?E\s?P\s?S|I\s?E\s?L\s?T\s?S|"
+        r"HSK|JLPT|JPT|DELE|DELF|G-?TELP|OPIc)(?![A-Za-z])|토익|토플|텝스|아이엘츠",
         "공인어학시험 명칭 (기재 금지)",
         "기재요령: 공인어학시험 성적 기재 불가 (2026 기재요령 p.18-19)",
         "language_test",
@@ -80,15 +100,21 @@ RULE_PATTERNS = [
     ),
     # 학교 명칭 (재학 중인 학교명 기재 금지 — 의심 수준으로 표시)
     (
-        r"[가-힣]{2,}(?:여자고등학교|고등학교|여고|고교)",
+        r"(?<![가-힣])[가-힣]{2,}(?:여자고등학교|고등학교|여고|고교)",
         "학교 명칭 의심 (재학 중인 학교명 기재 금지)",
         "기재요령: 재학 학교명 등 특정 가능 정보 기재 불가 (2026 기재요령 p.18-19)",
         "school_name",
     ),
     # 주요 대학명
     (
+        # '서울대공원'·'고려대장경'·'성균관대사성'처럼 대학명이 아닌 낱말의 앞부분은 뒤 글자로 거른다.
+        # 라틴 약어는 'logistics'의 gist 같은 영단어 일부를 잡지 않게 알파벳 경계를 둔다.
         r"(?:서울대|연세대|고려대|성균관대|한양대|서강대|중앙대|경희대|이화여대|한국외대|"
-        r"서울시립대|건국대|동국대|홍익대|카이스트|KAIST|포스텍|POSTECH|유니스트|UNIST|지스트|GIST)(?:학교)?",
+        r"서울시립대|건국대|동국대|홍익대|카이스트|포스텍|유니스트|지스트|한국과학기술원|"
+        r"하버드|스탠퍼드|스탠포드|예일대|프린스턴|옥스퍼드|케임브리지|캠브리지|칼텍)"
+        r"(?:학교)?(?!공원|장경|사성)"
+        r"|(?<![A-Za-z])(?:KAIST|POSTECH|UNIST|GIST|Harvard|Stanford|Princeton|Oxford|Cambridge|Caltech|"
+        r"(?-i:MIT|SNU|Yale))(?![A-Za-z])",
         "특정 대학명 의심 (기재 금지)",
         "기재요령: 특정 대학·기관명 기재 불가 (2026 기재요령 p.18-19)",
         "university_name",
@@ -99,7 +125,10 @@ RULE_PATTERNS = [
         # Gemini LLM 단계(core/gemini.py SYSTEM_PROMPT)가 이미 '줌'을 브랜드 예시로 명시해 판단함.
         r"(?:구글|유튜브|네이버|카카오톡?|인스타그램|페이스북|틱톡|챗GPT|ChatGPT|GPT|제미나이|"
         r"Zoom|넷플릭스|아이폰|아이패드|갤럭시|파워포인트|엑셀|"
-        r"오픈AI|OpenAI|마이크로소프트|Microsoft|패들렛|Padlet|삼성(?!전자고|디지털))",
+        r"오픈AI|OpenAI|마이크로소프트|Microsoft|패들렛|Padlet|삼성(?!전자고|디지털)|"
+        r"챗지피티|노션|카톡|메가스터디|대성마이맥|이투스|미리캔버스|캔바(?!스)|띵커벨|멘티미터|카훗|퀴즐렛|인프런|"
+        r"(?<![A-Za-z])(?:YouTube|Google|Naver|Instagram|Facebook|TikTok|Netflix|Canva|Kahoot|Quizlet|"
+        r"Mentimeter|(?-i:Notion|EBS))(?![A-Za-z]))",
         "상업적 명칭/브랜드 의심",
         "기재요령: 상업적 명칭 기재 불가 (2026 기재요령 p.18-19)",
         "brand",
@@ -126,7 +155,7 @@ RULE_PATTERNS = [
     ),
     # 대회 참여·수상 실적
     (
-        r"[가-힣A-Za-z]*(?:경시대회|올림피아드|콘테스트|공모전)(?:에서)?\s*"
+        r"(?<![가-힣A-Za-z])[가-힣A-Za-z]*(?:경시대회|올림피아드|콘테스트|공모전)(?:에서)?\s*"
         r"(?:수상|입상|우승|최우수상|대상|금상|은상|동상)?",
         "대회 참여·수상 표현 의심 (교외상 등 수상실적 기재 금지)",
         "기재요령: 교내외 대회 참여·성적·수상실적 기재 불가 (2026 기재요령 p.18-19, p.118·149)",
@@ -155,7 +184,9 @@ RULE_PATTERNS = [
     ),
     # 해외 활동 실적
     (
-        r"(?:해외\s*(?:봉사|어학연수|캠프|탐방)|어학연수|교환학생(?:으로)?\s*(?:파견|선발|참여))",
+        # '어학 연수'·'교환 학생'처럼 띄어 쓴 표기도 잡는다. 교환학생은 뒤에 '파견·선발'이
+        # 없어도('미국 교환학생', '교환학생으로 가서') 해외 활동실적 서술로 본다.
+        r"(?:해외\s*(?:봉사|어학\s*연수|캠프|탐방)|어학\s*연수|교환\s*학생(?:으로)?(?:\s*(?:파견|선발|참여))?)",
         "해외 활동 실적 의심",
         "기재요령: 어학연수·해외봉사 등 해외 활동실적 기재 불가 (2026 기재요령 p.18-19)",
         "overseas",
@@ -356,7 +387,7 @@ EXTRA_RULE_PATTERNS = [
     ),
     # d. 대회 변형: 대회·경연·해커톤, 본선·예선·결선 진출, 챌린지 참가, 우수 팀 선정, 상 이름
     (
-        r"[가-힣A-Za-z]*(?:대회(?!의실)|경연|해커톤)",
+        r"(?<![가-힣A-Za-z])[가-힣A-Za-z]*(?:대회(?!의실)|경연|해커톤)",
         "대회·경연 참여 표현 의심",
         f"기재요령: 교내외 대회 참여·성적·수상실적 기재 불가 {_B_COMMON}",
         "competition",
@@ -390,6 +421,10 @@ EXTRA_RULE_PATTERNS = [
         r"(?:에|에서)\s*(?:종사|근무|재직|일하|다니)[가-힣]*\s*" + _PARENT
         + r"|" + _PARENT + r"(?:께서|가|이|는|은)?\s*(?:[가-힣]{1,6}\s)?(?:운영|경영)(?:하시|하)는\s*[가-힣]{1,6}"
         r"|" + _PARENT + r"(?:의|께서)\s*(?:회사|가게|식당|병원|매장|공장|농장|사업장|사무실)"
+        # 조사 없이 붙은 꼴('아버지 회사 견학'). '병원'은 '할머니 병원 진료'처럼 직장이 아닌
+        # 쓰임이 흔해 '의/께서'가 있을 때만 본다. '직장'은 직종을 특정하지 않아 hint_parent에 둔다.
+        r"|" + _PARENT + r"\s+(?:회사|가게|식당|매장|공장|농장|사업장|사무실)"
+        r"(?=$|[\s,.]|에|의|를|을|이|가|와|과|로|은|는)"
         r"|가업(?:을|를)?\s*(?:이어|잇|물려|계승)",
         "부모(친인척) 직종·직장 암시 의심",
         f"기재요령: 부모(친인척 포함)의 직종·직업·직장·직위명 등 사회·경제적 지위 암시 기재 불가 {_B_COMMON}",
@@ -445,6 +480,50 @@ EXTRA_RULE_PATTERNS = [
         f"기재요령: 부모(친인척 포함)의 직종·직업·직장·직위명 등 사회·경제적 지위 암시 기재 불가 {_B_COMMON}",
         "parent_status",
     ),
+    # ── 2026-12-02 보강 (목록 끝에만 추가 — 위 인덱스 고정) ──
+    # 호칭이 앞에 오는 어순: '아버지께서 의사이셔서', '부모님이 교사여서', '어머니가 변호사로 근무하시며'
+    (
+        _PARENT + r"(?:께서|가|이|는|은|도)\s*(?:[가-힣]{1,6}\s)?" + _OCCUPATION
+        + r"(?:이시|이셔|이세요|이었|였|이어서|여서|이라서|라서|이며|이고|이신|인|이다|임"
+        r"|(?:으로|로)\s*(?:일하|근무|재직|종사))",
+        "부모(친인척) 직업명 의심 (사회·경제적 지위 암시)",
+        f"기재요령: 부모(친인척 포함)의 직종·직업·직장·직위명 등 사회·경제적 지위 암시 기재 불가 {_B_COMMON}",
+        "parent_status",
+    ),
+    # 교외 기관장 명의 상: '구청장상', '시장상', '도지사상', '국회의원상', '교육감 표창', '봉사 표창'.
+    # 교육감·교육장 상도 교외상이다(교육관련기관 기관명 예외는 기관명 규칙에만 적용).
+    (
+        r"(?<![가-힣])[가-힣]{0,8}?(?:구청장|시장|군수|도지사|국회의원|장관|교육감|교육장|국회의장|의장|"
+        r"이사장|총재|협회장|청장|위원장|총리|대통령)\s?(?:상장|상|표창|감사장|공로상)"
+        r"(?=$|[\s,.)]|을|를|이|은|도|으로|과|와|의|에|까지|만|받|수상)"
+        r"|(?<![가-힣])(?:봉사|선행|효행|모범|공로|우수)\s?표창(?!장)",
+        "교외 기관장 명의 상·표창 의심",
+        f"기재요령: 교외 기관·단체(장)가 수여한 상(표창 포함) 기재 불가 {_B_COMMON}",
+        "outside_award",
+    ),
+    # 석차·등수·내신 등급·백분위·해외 시험(AP·SAT·IB) 성적
+    (
+        r"(?:전교|전체|학년|학급|반|교내|계열|과목)\s*(?:석차\s*)?\d+\s*등(?![급분])"
+        r"|석차(?:가|는)?\s*\d+\s*(?:등|위)"
+        r"|내신(?:\s*평균)?\s*\d+(?:\.\d+)?\s*등급"
+        r"|\d+(?:\.\d+)?\s*등급(?:\s*(?:향상|상승|하락)|(?:을|를)?\s*받|(?:으로|로)\s*(?:올|향상|상승))"
+        r"|백분위(?:가|는)?\s*\d+"
+        r"|(?-i:(?<![A-Za-z])(?:AP|SAT|PSAT|ACT|IB)(?![A-Za-z]))\s*(?:시험|점수|성적|\d+\s*점)",
+        "석차·등급·백분위 등 성적 표기 의심",
+        f"기재요령: 교외 성적·석차·등급·백분위 기재 불가 {_B_COMMON}",
+        "score",
+    ),
+    # 박물관·과학관 등 기관명, 국립·시립 기관, 한국은행, 구청·시청 주최
+    (
+        r"(?:국립|시립|도립|구립|군립)[가-힣]{1,10}(?:과학관|박물관|미술관|도서관|천문대|수목원|기념관|생태원)"
+        r"|(?<![가-힣])[가-힣]{2,10}(?:과학관|박물관|미술관|기념관|천문대|생태원)"
+        r"(?=$|[\s,.)]|의|에|을|를|과|와|이|가|은|는|견학|방문|주최|주관|체험)"
+        r"|한국은행"
+        r"|(?<![가-힣])[가-힣]{0,6}(?:구청|시청|군청|도청)(?:에서|이|의|과|와|가)?\s*(?:주최|주관|후원|개최)",
+        "기관명 의심 (교육관련기관 외 기관명 기재 금지)",
+        f"기재요령: 교육관련기관 외 기관명(기구·단체·조직) 기재 불가 {_B_COMMON}",
+        "institution",
+    ),
 ]
 _BASE_PATTERNS = frozenset(p for p, *_ in RULE_PATTERNS)
 RULE_PATTERNS.extend(EXTRA_RULE_PATTERNS)
@@ -495,11 +574,47 @@ def _strip_tail_particles(word: str) -> str:
     return re.sub(r"(?:으로|에서|의|에|와|과|를|을|은|는|이|가|로)$", "", word)
 
 
+_SCORE_STRONG_RE = re.compile(r"백분위|성적|점수|등급|석차|원점수|표준점수|내신")
+# '5점 만점'(평가 척도), '3점을 지나는'(기하의 점) 같은 성적이 아닌 '점'
+_POINT_SCALE_RE = re.compile(r"\s*만점")
+_GEOMETRY_POINT_RE = re.compile(r"\s*(?:을|를|이|에서|과|와)?\s*(?:지나|잇|이은|이어|연결|통과|찍)")
+# '30% 이상 복습', '상위 10% 구간' 같은 비율 표현(성적 근거 어휘가 없으면 성적 아님)
+_RATIO_FOLLOW_RE = re.compile(r"\s*(?:이상|이하|미만|초과|정도|가량|씩|구간|만큼|내외)")
+
+
 def _valid_score(text: str, m: re.Match) -> bool:
-    if not m.group().rstrip().endswith("%"):
+    g = m.group().rstrip()
+    after = text[m.end() : m.end() + 12]
+    if g.endswith("점"):
+        return not (_POINT_SCALE_RE.match(after) or _GEOMETRY_POINT_RE.match(after))
+    if not g.endswith("%"):
         return True
     window = text[max(0, m.start() - 12) : m.end()]
-    return bool(_SCORE_CONTEXT_RE.search(window))
+    if not _SCORE_CONTEXT_RE.search(window):
+        return False
+    if _RATIO_FOLLOW_RE.match(after) and not _SCORE_STRONG_RE.search(window):
+        return False
+    return True
+
+
+def _valid_competition(text: str, m: re.Match) -> bool:
+    # '기대회로'(기대 + 회로)처럼 '대회'가 낱말 경계를 걸친 경우
+    return not (m.group().endswith("기대회") and text[m.end() : m.end() + 1] == "로")
+
+
+# 박물관·과학관 등 앞말이 일반어(고유 기관명이 아님)
+_GENERIC_PLACE_PREFIX = frozenset(
+    "학교 교내 지역 가상 온라인 사이버 디지털 미니 작은 우리 학급 마을 동네 어린이 청소년 이동 체험 "
+    "과학 역사 미술 자연사 해양 민속 전쟁 기념 근처 인근 주변 국내 해외 지방".split()
+)
+
+
+def _valid_named_place(text: str, m: re.Match) -> bool:
+    word = m.group()
+    sm = re.search(r"(?:과학관|박물관|미술관|기념관|천문대|생태원)$", word)
+    if sm and not re.match(r"(?:국립|시립|도립|구립|군립)", word):
+        return word[: sm.start()] not in _GENERIC_PLACE_PREFIX
+    return True
 
 
 def _valid_university(text: str, m: re.Match) -> bool:
@@ -549,9 +664,14 @@ _PATTERN_VALIDATORS = {
     EXTRA_RULE_PATTERNS[13][0]: _valid_lecturer_name,
     EXTRA_RULE_PATTERNS[14][0]: _valid_festival,
     EXTRA_RULE_PATTERNS[19][0]: _valid_parent_domain,
+    EXTRA_RULE_PATTERNS[15][0]: _valid_competition,
+    EXTRA_RULE_PATTERNS[28][0]: _valid_score,
+    EXTRA_RULE_PATTERNS[29][0]: _valid_named_place,
 }
 assert EXTRA_RULE_PATTERNS[13][3] == "lecturer" and EXTRA_RULE_PATTERNS[14][3] == "school_name"
 assert EXTRA_RULE_PATTERNS[5][3] == "institution" and EXTRA_RULE_PATTERNS[19][3] == "parent_status"
+assert EXTRA_RULE_PATTERNS[15][3] == "competition" and EXTRA_RULE_PATTERNS[28][3] == "score"
+assert EXTRA_RULE_PATTERNS[29][3] == "institution"
 
 # ── 문맥 결합 규칙: 소논문 실적(연구주제·참여인원·소요시간) ──
 _SENT_RE = re.compile(r"[^.!?\n]+")
@@ -709,9 +829,11 @@ def _parent_field_hints(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
-def _hint_findings(text: str, taken: list[tuple[int, int]]) -> list[dict]:
-    """힌트 패턴 검출. 위반 검출 범위(taken)와 겹치면 건너뛴다."""
-    judgments = {rid: (reason, judgment) for _p, reason, rid, judgment in HINT_PATTERNS}
+_HINT_JUDGMENTS = {rid: (reason, judgment) for _p, reason, rid, judgment in HINT_PATTERNS}
+
+
+def _hint_hits(text: str, taken: list[tuple[int, int]]) -> list[tuple[int, int, str]]:
+    """힌트 패턴 (시작, 끝, rule_id) 목록. 위반 검출 범위(taken)·앞선 힌트와 겹치면 건너뛴다."""
     hits: list[tuple[int, int, str]] = []
     for pattern, _reason, rid, _j in HINT_PATTERNS:
         for m in re.finditer(pattern, text):
@@ -725,21 +847,98 @@ def _hint_findings(text: str, taken: list[tuple[int, int]]) -> list[dict]:
         if any(s < te and ts < e for ts, te in spans):
             continue
         spans.append((s, e))
-        reason, judgment = judgments[rid]
-        out.append(
-            {
-                "word": text[s:e].strip(),
-                "reason": f"{reason} — 교사 판단 필요",
-                "basis": _HINT_BASIS,
-                "rule_id": rid,
-                "level": HINT_LEVEL,
-                "severity": "주의",
-                "judgment": judgment,
-                "suggestion_1": "수업 중 관찰한 학습 과정 중심으로 다시 서술",
-                "suggestion_2": "해당 활동이 기재 가능한 활동인지 학교 기준 확인 후 유지·삭제",
-            }
-        )
+        out.append((s, e, rid))
     return out
+
+
+def _hint_finding(word: str, rid: str) -> dict:
+    reason, judgment = _HINT_JUDGMENTS[rid]
+    return {
+        "word": word,
+        "reason": f"{reason} — 교사 판단 필요",
+        "basis": _HINT_BASIS,
+        "rule_id": rid,
+        "level": HINT_LEVEL,
+        "severity": "주의",
+        "judgment": judgment,
+        "suggestion_1": "수업 중 관찰한 학습 과정 중심으로 다시 서술",
+        "suggestion_2": "해당 활동이 기재 가능한 활동인지 학교 기준 확인 후 유지·삭제",
+    }
+
+
+def _hint_findings(text: str, taken: list[tuple[int, int]]) -> list[dict]:
+    """힌트 패턴 검출. 위반 검출 범위(taken)와 겹치면 건너뛴다."""
+    return [_hint_finding(text[s:e].strip(), rid) for s, e, rid in _hint_hits(text, taken)]
+
+
+# ── 입력 정규화(우회 표기 대응) ──
+# 제로폭·서식 문자('서울'+U+200B+'대' 같은 끼워 넣기), 전각 영숫자('ＴＯＥＩＣ'), 한자 표기('特許')를
+# 검사용 사본에서만 정규화하고, 검출 위치는 원문 오프셋으로 되돌려 보고한다.
+# NFKC는 전각·반각 영역(U+FF00-FFEF)과 CJK 호환 한자(U+F900-FAFF)에만 적용한다 —
+# 전체 NFKC는 '…'→'...', '①'→'1'처럼 문장 분리·숫자 패턴을 바꿔 오탐을 만든다.
+_HANJA_MAP = {
+    "特": "특", "許": "허", "出": "출", "願": "원", "登": "등", "錄": "록",
+    "大": "대", "學": "학", "校": "교", "院": "원", "獎": "장", "奬": "장", "金": "금", "生": "생",
+    "表": "표", "彰": "창", "賞": "상", "論": "논", "文": "문", "海": "해", "外": "외",
+}
+_NORM_TRIGGER_RE = re.compile(
+    "|".join(
+        (
+            _TC_INVISIBLE_RE.pattern,
+            _TC_CONTROL_RE.pattern,
+            _TC_SPECIAL_SPACE_RE.pattern,
+            "[" + chr(0xFF00) + "-" + chr(0xFFEF) + chr(0xF900) + "-" + chr(0xFAFF) + "]",
+            "[" + "".join(_HANJA_MAP) + "]",
+        )
+    )
+)
+
+
+def _normalize_with_map(text: str) -> tuple[str, list[int] | None]:
+    """(검사용 정규화 사본, 사본 위치 → 원문 위치 목록)을 돌려준다. 바꿀 것이 없으면 (원문, None)."""
+    if not _NORM_TRIGGER_RE.search(text):
+        return text, None
+    out: list[str] = []
+    idx: list[int] = []
+    for i, ch in enumerate(text):
+        if ch in "\t\n\r":
+            rep = ch
+        elif _TC_INVISIBLE_RE.match(ch) or _TC_CONTROL_RE.match(ch):
+            continue
+        elif _TC_SPECIAL_SPACE_RE.match(ch):
+            rep = " "
+        else:
+            cp = ord(ch)
+            rep = unicodedata.normalize("NFKC", ch) if (0xFF00 <= cp <= 0xFFEF or 0xF900 <= cp <= 0xFAFF) else ch
+            rep = "".join(_HANJA_MAP.get(c, c) for c in rep)
+        for c in rep:
+            out.append(c)
+            idx.append(i)
+    idx.append(len(text))
+    return "".join(out), idx
+
+
+def rule_spans_for_word(finding: dict) -> list[tuple[int, int]]:
+    """검출 결과의 원문 위치 목록(rule_based_filter가 붙인 'spans'). 없으면 빈 목록."""
+    return [tuple(s) for s in (finding.get("spans") or [])]
+
+
+class _SpanContainIndex:
+    """(시작, 끝) 범위 목록에서 '[s, e)를 감싸는 범위가 있는가'를 O(log n)에 답한다."""
+
+    def __init__(self, spans: list[tuple[int, int]]):
+        ordered = sorted(spans)
+        self._starts = [s for s, _ in ordered]
+        self._max_end: list[int] = []
+        best = -1
+        for _, e in ordered:
+            best = max(best, e)
+            self._max_end.append(best)
+
+    def contains(self, start: int, end: int) -> bool:
+        # 시작이 start 이하인 범위 중 끝이 가장 먼 것이 end 이상이면 감싸는 범위가 있다.
+        k = bisect.bisect_right(self._starts, start)
+        return k > 0 and self._max_end[k - 1] >= end
 
 
 def is_hint(finding: dict) -> bool:
@@ -754,65 +953,102 @@ def rule_based_filter(
 
     include_hints=True면 교사 판단 힌트(level='hint', severity='주의')도 함께 돌려준다.
     수정본·초안 재검사처럼 '금지 패턴 잔존' 여부만 볼 때는 False로 부른다.
+
+    제로폭 문자·전각 영숫자·한자 표기는 검사용 사본에서 정규화해 잡고, 보고 단어와 위치는
+    원문 기준이다. 각 결과에는 원문 위치 'start'·'end'(첫 검출)와 'spans'(같은 단어의 모든 검출
+    위치 [(시작, 끝)])가 붙는다 — 오류 리포트가 낱말을 다시 찾지 않고 이 위치를 쓴다.
     """
-    findings = []
-    seen = set()
+    findings: list[dict] = []
+    by_word: dict[str, dict] = {}
+    span_sets: dict[str, set[tuple[int, int]]] = {}
     text = text or ""
+    ntext, nmap = _normalize_with_map(text)
 
-    def add(word, reason, basis, rule_id):
-        if word and word not in seen:
-            seen.add(word)
-            findings.append(
-                {
-                    "word": word,
-                    "reason": reason,
-                    "basis": basis,
-                    "rule_id": rule_id,
-                    "suggestion_1": "해당 표현 삭제 후 학습 과정 중심으로 서술",
-                    "suggestion_2": "구체적 명칭·수치 대신 성장 과정과 노력을 서술",
-                }
-            )
+    def to_orig(s: int, e: int) -> tuple[int, int]:
+        if nmap is None:
+            return s, e
+        if e <= s:
+            return nmap[s], nmap[s]
+        return nmap[s], nmap[e - 1] + 1
 
-    spans: list[tuple[int, int]] = []
+    def add(s: int, e: int, base: dict) -> None:
+        """정규화 사본 위치 (s, e)의 검출을 원문 낱말·위치로 기록한다."""
+        os_, oe = to_orig(s, e)
+        raw = text[os_:oe]
+        os_ += len(raw) - len(raw.lstrip())
+        oe -= len(raw) - len(raw.rstrip())
+        word = text[os_:oe]
+        if not word:
+            return
+        f = by_word.get(word)
+        if f is not None:
+            if (os_, oe) not in span_sets[word]:
+                span_sets[word].add((os_, oe))
+                f["spans"].append([os_, oe])
+            return
+        f = {"word": word, **base, "start": os_, "end": oe, "spans": [[os_, oe]]}
+        by_word[word] = f
+        span_sets[word] = {(os_, oe)}
+        findings.append(f)
+
+    def violation(reason, basis, rule_id) -> dict:
+        return {
+            "reason": reason,
+            "basis": basis,
+            "rule_id": rule_id,
+            "suggestion_1": "해당 표현 삭제 후 학습 과정 중심으로 서술",
+            "suggestion_2": "구체적 명칭·수치 대신 성장 과정과 노력을 서술",
+        }
+
+    spans: list[tuple[int, int]] = []  # 정규화 사본 기준 검출 범위(힌트 겹침 판정용)
     for pattern, reason, basis, rule_id in RULE_PATTERNS:
         validator = _PATTERN_VALIDATORS.get(pattern)
-        for m in re.finditer(pattern, text, flags=re.IGNORECASE):
-            if validator is not None and not validator(text, m):
+        # 포함 판정용 색인: 이 패턴 이전까지의 범위만 보면 된다(같은 패턴의 비어 있지 않은
+        # finditer 매치끼리는 겹치지 않으므로 서로를 포함할 수 없다). 정렬 + 누적 최대 끝으로
+        # 매치마다 any() 전수 비교(O(n²)) 대신 bisect 한 번(O(log n))으로 판정한다.
+        contain_idx = _SpanContainIndex(spans) if pattern not in _BASE_PATTERNS else None
+        for m in re.finditer(pattern, ntext, flags=re.IGNORECASE):
+            if not m.group().strip():
+                continue
+            if validator is not None and not validator(ntext, m):
                 continue
             # 보강 패턴이 기존 검출 범위 안쪽을 다시 잡으면 중복 행이 되므로 건너뛴다
-            if pattern not in _BASE_PATTERNS and any(
-                s <= m.start() and m.end() <= e for s, e in spans
-            ):
+            if contain_idx is not None and contain_idx.contains(m.start(), m.end()):
                 continue
             spans.append(m.span())
-            add(m.group().strip(), reason, basis, rule_id)
+            add(m.start(), m.end(), violation(reason, basis, rule_id))
     for rule in _CONTEXT_RULES:
-        for word, reason, basis, rule_id in rule(text):
-            add(word, reason, basis, rule_id)
-            pos = text.find(word)
+        for word, reason, basis, rule_id in rule(ntext):
+            pos = ntext.find(word)
             if pos >= 0:
                 spans.append((pos, pos + len(word)))
+                add(pos, pos + len(word), violation(reason, basis, rule_id))
     for word in custom_words or []:
         word = word.strip()
-        if word and word not in seen and word in text:
-            seen.add(word)
-            findings.append(
-                {
-                    "word": word,
-                    "reason": "사용자 정의 금칙어",
-                    "basis": "사용자 정의 금칙어",
-                    "rule_id": "custom_word",
-                    "suggestion_1": "해당 표현 삭제 또는 일반 명사로 대체",
-                    "suggestion_2": "맥락에 맞는 중립적 표현으로 대체",
-                }
-            )
-            pos = text.find(word)
-            spans.append((pos, pos + len(word)))
+        if not word or word in by_word:
+            continue
+        nword = _normalize_with_map(word)[0].strip()
+        hits = [m.span() for m in re.finditer(re.escape(nword), ntext)] if nword else []
+        if not hits:
+            continue
+        base = {
+            "reason": "사용자 정의 금칙어",
+            "basis": "사용자 정의 금칙어",
+            "rule_id": "custom_word",
+            "suggestion_1": "해당 표현 삭제 또는 일반 명사로 대체",
+            "suggestion_2": "맥락에 맞는 중립적 표현으로 대체",
+        }
+        for s, e in hits:
+            spans.append((s, e))
+            add(s, e, base)
     if include_hints:
-        for h in _hint_findings(text, spans):
-            if h["word"] and h["word"] not in seen:
-                seen.add(h["word"])
-                findings.append(h)
+        for s, e, rid in _hint_hits(ntext, spans):
+            os_, oe = to_orig(s, e)
+            word = text[os_:oe].strip()
+            if word and word not in by_word:
+                h = _hint_finding("", rid)
+                h.pop("word")
+                add(s, e, h)
     return findings
 
 
@@ -870,7 +1106,22 @@ TILDE_GUIDE = "범위는 '~' 대신 붙임표 '-'로 표기(예: 3-4시간, 2026
 # 물결표는 숫자 범위(3~4시간)여도 항상 경고한다 — 현장 지침이 특수기호 지양이고,
 # 문장 부호 제17항이 붙임표(-) 대체를 허용하며, 기재요령 예시도 기간을
 # '2026.03.04.-2026.07.08.'처럼 붙임표로 적는다.
-_SPECIAL_CHAR_RE = re.compile(r"[①-⑳★☆●○◆◇▶▷■□※" + TILDE_CHARS + r"]")
+# 이모지(BMP 밖 + 기타 기호·딩뱃 U+2600-27BF)는 ZWJ(U+200D)·이형 선택자(U+FE0F)로 이은
+# 묶음을 한 글자로 본다. 화살표(U+2190-21FF, U+2B00-2BFF 일부)와 한글 아래아 'ㆍ'(U+318D,
+# 가운뎃점 '·' 대신 쓰는 경우가 많음)도 지양 대상으로 본다.
+_EMOJI_BASE = (
+    "[" + chr(0x2600) + "-" + chr(0x27BF) + chr(0x2B00) + "-" + chr(0x2BFF)
+    + chr(0x1F000) + "-" + chr(0x1FAFF) + "]"
+)
+_EMOJI_SEQ = (
+    _EMOJI_BASE + "[" + chr(0xFE0F) + chr(0x1F3FB) + "-" + chr(0x1F3FF) + "]*"
+    + "(?:" + chr(0x200D) + _EMOJI_BASE + "[" + chr(0xFE0F) + chr(0x1F3FB) + "-" + chr(0x1F3FF) + "]*)*"
+)
+_SPECIAL_CHAR_RE = re.compile(
+    _EMOJI_SEQ
+    + "|[" + chr(0x2190) + "-" + chr(0x21FF) + chr(0x318D) + chr(0x10000) + "-" + chr(0x10FFFF)
+    + r"①-⑳★☆●○◆◇▶▷■□※" + TILDE_CHARS + r"]"
+)
 # 줄 시작의 문단 구분 번호 (1., 2), 一. 등)
 _PARA_NUMBER_RE = re.compile(
     r"^\s*(?:[0-9]{1,2}[.)]|[一二三四五六七八九十]+[.)])\s", re.MULTILINE
@@ -931,7 +1182,7 @@ _Group = tuple[list[dict], list[str]]
 
 # ── 1) 개조식이 아닌 종결어미 ──
 _BAD_ENDING_RE = re.compile(
-    r"[가-힣]+(?:했다|하였다|한다|이다|입니다|합니다|했습니다|하였습니다|있다|있었다|해요|했어요)(?=[.\s]|$)"
+    r"(?<![가-힣])[가-힣]+(?:했다|하였다|한다|이다|입니다|합니다|했습니다|하였습니다|있다|있었다|해요|했어요)(?=[.\s]|$)"
 )
 
 
@@ -1371,13 +1622,13 @@ def _check_format(text: str) -> _Group:
 _PARTICLE_SURE = r"(?:에서|에게|께서|으로|까지|부터|조차|을|를|는|에|로|와)"
 _PARTICLE_AMBIG = r"(?:과|와|은|의|도|만|이|가)"
 _PARTICLE_END = r"(?=[ \t]|[.,!?]|$)"
-_PARTICLE_SURE_RE = re.compile(r"([가-힣]+)([ \t]+)(" + _PARTICLE_SURE + r")" + _PARTICLE_END)
-_PARTICLE_PLURAL_RE = re.compile(r"([가-힣]+들)([ \t]+)(" + _PARTICLE_AMBIG + r")" + _PARTICLE_END)
-_PARTICLE_AMBIG_RE = re.compile(r"([가-힣]{2,})([ \t]+)((?:과|은|의))" + _PARTICLE_END)
+_PARTICLE_SURE_RE = re.compile(r"(?<![가-힣])([가-힣]+)([ \t]+)(" + _PARTICLE_SURE + r")" + _PARTICLE_END)
+_PARTICLE_PLURAL_RE = re.compile(r"(?<![가-힣])([가-힣]+들)([ \t]+)(" + _PARTICLE_AMBIG + r")" + _PARTICLE_END)
+_PARTICLE_AMBIG_RE = re.compile(r"(?<![가-힣])([가-힣]{2,})([ \t]+)((?:과|은|의))" + _PARTICLE_END)
 # 관형형 어미(배운·된·할 …)·부사 뒤의 '이/과/은/의'는 조사가 아닐 가능성이 커 제외
 _ADNOMINAL_LAST = frozenset("운된한할될던는은을인일른랜")
 # 한글 맞춤법 제45항: 열거 '등'은 띄어 씀. '등'으로 끝나는 한 낱말은 제외.
-_DEUNG_RE = re.compile(r"([가-힣]{2,})등(?=[ \t,.]|$|의|을|를|이|은|에|과|와|으로|도|에서)")
+_DEUNG_RE = re.compile(r"(?<![가-힣])([가-힣]{2,})등(?=[ \t,.]|$|의|을|를|이|은|에|과|와|으로|도|에서)")
 _DEUNG_WORDS = (
     "동등 평등 불평등 균등 대등 차등 초등 중등 고등 열등 우등 상등 하등 일등 이등 삼등 꼴등 등등 갈등 "
     "가로등 신호등 전등 형광등 조명등 경고등 비상등 연등 석등 점등 소등 백열등 유도등 표시등 정지등 "
@@ -1579,6 +1830,17 @@ def _normalize_for_similarity(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# find_similar_pairs 3-gram 자카드 1차 거르개 문턱 (근거는 find_similar_pairs 주석 참고)
+_SIM_JACCARD_CUT = 0.10
+
+
+def _char_trigrams(text: str) -> set[str] | None:
+    """글자 3-gram 집합. 짧은 텍스트(20자 미만)는 자카드가 불안정하므로 None(거르개 미적용)."""
+    if len(text) < 20:
+        return None
+    return {text[i:i + 3] for i in range(len(text) - 2)}
+
+
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?\n]+")
 
 
@@ -1614,6 +1876,13 @@ def find_similar_pairs(
     """(이름, 텍스트) 목록에서 유사도가 임계값을 넘는 쌍을 찾는다."""
     found = []
     normalized = [(name, _normalize_for_similarity(t)) for name, t in items]
+    # 1차 거르개: 글자 3-gram 자카드 유사도. 한글은 quick_ratio()가 거의 모든 쌍을 통과시켜
+    # O(N²)×ratio() 비용이 그대로 드므로, 3-gram이 거의 겹치지 않는 쌍은 ratio() 전에 버린다.
+    # 상한이 아닌 경험적 거르개라 보수적으로 둔다: 골든셋 기반 합성 배치에서 ratio ≥ 0.5인
+    # 쌍의 자카드 최솟값이 0.22였으므로 그 절반 미만(_SIM_JACCARD_CUT=0.10)만 버리고,
+    # 임계값이 0.5 미만이면(3-gram 없이도 ratio가 오를 수 있음) 거르개를 쓰지 않는다.
+    use_gram = threshold >= 0.5
+    grams = [_char_trigrams(t) for _, t in normalized] if use_gram else []
     # 비교 순서·인자 순서는 기존과 같다(a=i, b=j). seq2(b)의 색인을 j마다 한 번만 만들고,
     # ratio()의 상한인 real_quick_ratio()·quick_ratio()가 임계값 미만이면 비싼 ratio()를
     # 건너뛴다 — 상한이므로 결과는 기존과 동일하다.
@@ -1621,6 +1890,11 @@ def find_similar_pairs(
     for j in range(1, len(normalized)):
         sm.set_seq2(normalized[j][1])
         for i in range(j):
+            if use_gram:
+                ga, gb = grams[i], grams[j]
+                if ga is not None and gb is not None:
+                    if len(ga & gb) < _SIM_JACCARD_CUT * len(ga | gb):
+                        continue
             sm.set_seq1(normalized[i][1])
             if sm.real_quick_ratio() < threshold or sm.quick_ratio() < threshold:
                 continue

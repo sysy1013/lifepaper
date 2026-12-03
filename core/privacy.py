@@ -10,9 +10,11 @@ import re
 
 from core.masking import (
     _EMAIL_PATTERN,
+    _HARD_END,
     _PHONE_PATTERN,
     _RRN_PATTERN,
     _STUDENT_NO_PATTERN,
+    _nfkc_with_map,
     suggest_mask_candidates,
 )
 
@@ -116,14 +118,17 @@ def scan_identifying_risks(text: str, existing: list[str] | None = None) -> list
             continue
         _add(out, KIND_SCHOOL, word, m.start(1), m.end(1))
 
+    # 전각 숫자·전각 @ 등도 잡도록 NFKC 정규화 문자열에서 찾고, 위치·표기는 원문 기준으로 돌려준다.
+    norm, n_starts, n_ends = _nfkc_with_map(text)
     for kind, rx in (
         (KIND_RRN, _RRN_PATTERN),
         (KIND_PHONE, _PHONE_PATTERN),
         (KIND_EMAIL, _EMAIL_PATTERN),
         (KIND_STUDENT_NO, _STUDENT_NO_PATTERN),
     ):
-        for m in rx.finditer(text):
-            _add(out, kind, m.group(), m.start(), m.end())
+        for m in rx.finditer(norm):
+            s, e = n_starts[m.start()], n_ends[m.end() - 1]
+            _add(out, kind, text[s:e], s, e)
 
     # 이름 후보는 기존 마스킹 제안 로직(반복 등장·'OOO 학생' 형태)을 재사용한다.
     for name in suggest_mask_candidates([text], existing or []):
@@ -132,6 +137,9 @@ def scan_identifying_risks(text: str, existing: list[str] | None = None) -> list
         # '정리함·조사함'처럼 개조식 명사형 종결(받침 ㅁ)로 끝나는 말은 이름이 아니다.
         last = ord(name[-1]) - 0xAC00
         if 0 <= last < 11172 and last % 28 in (10, 16):
+            continue
+        # '오차를·조사해·신호의'처럼 조사·어미로 끝나는 3글자는 이름이 아니다.
+        if len(name) == 3 and name[-1] in _HARD_END:
             continue
         for m in re.finditer(rf"(?<![가-힣]){re.escape(name)}", text):
             _add(out, KIND_NAME, name, m.start(), m.end())

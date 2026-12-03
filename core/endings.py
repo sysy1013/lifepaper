@@ -115,6 +115,45 @@ def non_nominal_endings(text: str) -> int:
     return max(style, plain)
 
 
+# 한글 수 표현('열 차례', '세 번', '다섯 명') — 숫자와 같은 사실 토큰으로 본다.
+# '한'은 '한 번 더'·'한 가지'처럼 문체로 붙었다 빠지는 일이 잦아 넣지 않는다.
+_HANGUL_NUM = r"(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열|스무|서른|마흔|쉰|수십|수백|수천)"
+_HANGUL_COUNT_RE = re.compile(
+    r"(?<![가-힣])" + _HANGUL_NUM
+    + r"\s?(?:차례|번째|번|회|명|권|편|개월|시간|주|달|해|가지|개)"
+    # 뒤가 낱말 끝이거나 조사('열 차례에', '세 번을') — '세 주제', '두 해석' 같은 다른 낱말은 제외
+    r"(?=$|[^가-힣]|[을를이가은는의에도만씩로와과](?![가-힣]))"
+)
+# 빠졌을 때는 문체 정리로 볼 수 있는 개수 틀('두 가지', '세 개')
+_COUNT_FRAME_RE = re.compile(r"(?:가지|개)$")
+# 원문에 없던 성과·평가·외부 인정 주장(지어낸 사실) — 원문에 같은 낱말이 없으면 실패
+_CLAIM_RE = re.compile(
+    r"학회|학술지|논문|대회|수상|입상|표창|칭찬(?:을\s?)?받|인정(?:을\s?)?받|호평|극찬|선발|1위|만점|"
+    r"최우수|우수상|대상을|교수|전문가|언론|신문|방송|게재|초청|특허|출간|출판"
+)
+
+
+def _digit_in(tok: str, text: str) -> bool:
+    """숫자 토큰이 text에 경계까지 맞게 있는가 ('3'이 '30' 안에 있는 것은 아님)."""
+    return bool(re.search(r"(?<![\d.,])" + re.escape(tok) + r"(?![\d]|[.,]\d)", text))
+
+
+def _latin_in(tok: str, text: str) -> bool:
+    return bool(re.search(r"(?<![A-Za-z0-9])" + re.escape(tok) + r"(?![A-Za-z0-9])", text))
+
+
+def _token_in(tok: str, text: str) -> bool:
+    if _DIGIT_RE.fullmatch(tok):
+        return _digit_in(tok, text)
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9+#.\-]*", tok):
+        return _latin_in(tok, text)
+    return tok in text
+
+
+def _hangul_counts(text: str) -> set[str]:
+    return {re.sub(r"\s", "", m.group()) for m in _HANGUL_COUNT_RE.finditer(text or "")}
+
+
 def fact_tokens(text: str) -> set[str]:
     """그대로 남아야 하는 토큰: 숫자열, 따옴표·낫표 안 표현, 《비공개n》, 영문 낱말."""
     text = text or ""
@@ -125,20 +164,45 @@ def fact_tokens(text: str) -> set[str]:
 
 
 def fact_token_problems(before: str, after: str) -> list[str]:
-    """사실 토큰 비교. 빠진 토큰·새로 생긴 숫자가 있으면 사유 줄을 돌려준다."""
+    """사실 토큰 비교. 빠진 토큰·새로 생긴 숫자·새 사실 주장이 있으면 사유 줄을 돌려준다.
+
+    - 숫자·영문 낱말은 경계까지 맞춰 비교한다('3'→'30'은 빠진 것이자 새 숫자).
+    - 한글 수 표현('열 차례')도 숫자처럼 본다. 빠진 개수 틀('두 가지')은 문체 정리로 허용.
+    - 원문에 없던 성과·외부 인정 낱말('학회', '칭찬받음', '수상' 등)이 생기면 지어낸 사실로 본다.
+    """
+    before, after = before or "", after or ""
     probs = []
     b, a = fact_tokens(before), fact_tokens(after)
-    missing = sorted(t for t in b if t not in (after or ""))
+    missing = sorted(t for t in b if not _token_in(t, after))
+    hb, ha = _hangul_counts(before), _hangul_counts(after)
+    no_space_after = re.sub(r"\s", "", after)
+    missing += sorted(t for t in hb - ha if t not in no_space_after and not _COUNT_FRAME_RE.search(t))
     if missing:
         probs.append("원문의 숫자·고유 표현이 빠짐: " + ", ".join(f"「{t}」" for t in missing[:5]))
-    new_digits = sorted(t for t in a if _DIGIT_RE.fullmatch(t) and t not in (before or ""))
+    new_digits = sorted(t for t in a if _DIGIT_RE.fullmatch(t) and not _digit_in(t, before))
+    no_space_before = re.sub(r"\s", "", before)
+    new_digits += sorted(t for t in ha - hb if t not in no_space_before)
     if new_digits:
         probs.append("원문에 없는 숫자가 생김: " + ", ".join(f"「{t}」" for t in new_digits[:5]))
+    claims = []
+    for m in _CLAIM_RE.finditer(after):
+        key = re.sub(r"\s", "", m.group())
+        if key not in no_space_before and key not in claims:
+            claims.append(key)
+    if claims:
+        probs.append("원문에 없는 사실(성과·평가)이 생김: " + ", ".join(f"「{t}」" for t in claims[:5]))
     return probs
 
 
+def _violation_words(text: str, custom_words) -> set[str]:
+    return {
+        f["word"]
+        for f in rule_based_filter(text or "", list(custom_words or []), include_hints=False)
+    }
+
+
 def _violations(text: str, custom_words) -> int:
-    return len(rule_based_filter(text or "", list(custom_words or []), include_hints=False))
+    return len(_violation_words(text, custom_words))
 
 
 def validate_polish(
@@ -154,7 +218,7 @@ def validate_polish(
     """AI가 다듬은 결과(after)를 원문(before)과 비교해 통과 여부를 정한다.
 
     규칙(하나라도 어기면 실패):
-      a) 기재 금지 의심(rule_based_filter + custom_words) 개수가 늘지 않음
+      a) 기재 금지 의심(rule_based_filter + custom_words) 낱말이 새로 생기지 않음(개수·집합 모두)
       b) 글자 수 ±tolerance 이내, 한도(limit_chars 글자·limit_chars*3 NEIS Byte) 이내
          (원문이 이미 한도를 넘었으면 원문보다 늘지 않음)
       c) AI 티가 나아짐: 점수가 오르지 않고, 원문에 '같은 어미 반복'이 있었으면 그 비율이 줄어듦,
@@ -184,9 +248,15 @@ def validate_polish(
         return out
 
     # a) 기재 금지 의심 표현
-    vb, va = _violations(before, custom_words), _violations(after, custom_words)
-    if va > vb:
-        reasons.append(f"기재 금지 의심 표현이 늘어남({vb}→{va}건)")
+    # 개수가 아니라 낱말 집합으로 비교한다('서울대'→'연세대'처럼 바꿔치기해도 잡힘).
+    wb, wa = _violation_words(before, custom_words), _violation_words(after, custom_words)
+    new_words = sorted(wa - wb)
+    if len(wa) > len(wb):
+        reasons.append(f"기재 금지 의심 표현이 늘어남({len(wb)}→{len(wa)}건)")
+    if new_words:
+        reasons.append(
+            "원문에 없던 기재 금지 의심 표현이 생김: " + ", ".join(f"「{w}」" for w in new_words[:5])
+        )
 
     # b) 분량·한도
     n_b, n_a = len(before), len(after)

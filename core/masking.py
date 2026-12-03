@@ -2,6 +2,7 @@
 """개인정보 마스킹 (Gemini API 전송 전 치환, 결과에서 복원)."""
 
 import re
+import unicodedata
 from collections import Counter
 
 # 마스킹 자동 제안에 쓰는 대표 성씨 (~40자)
@@ -14,7 +15,33 @@ _NAME_STOPWORDS = {
     "장점", "고민", "최고", "최선",
     "전체", "전원", "전반", "최종", "최대", "최소", "안전", "조원", "주변",
     "작성", "성실", "성취", "구성", "구분", "고려", "남은", "심화",
+    # 2글자 일반 명사 (문맥 패턴 오탐 방지)
+    "신호", "오차", "정보", "이론", "이유", "이용", "이동", "이전", "이하", "이미",
+    "정확", "정책", "정답", "정의", "조건", "조직", "조절", "주요", "주장", "주의",
+    "전공", "전략", "전문", "전시", "전달", "전환", "장면", "장치", "강조", "강의",
+    "고등", "고전", "구조", "구체", "구현", "한계", "한국", "안정", "유사", "유용",
+    "유지", "유형", "서술", "서론", "성격", "성과", "신뢰", "심리", "양식", "양성",
+    "오류", "오염", "우수", "우주", "문학", "문화", "민주", "배경", "백과", "차이",
+    "차원", "노력", "남북", "허용", "황금", "임무", "임상", "윤리",
+    # 3글자 일반 명사
+    "이야기", "문제점", "장단점", "정확성", "신뢰성", "주인공", "전문가", "전문성",
+    "정체성", "안정성", "안전성", "유사성", "유용성", "우수성", "이해도", "성취도",
+    "성취감", "성장기", "한국어", "한국사", "한계점", "차이점", "차별화", "구성원",
+    "구조물", "오염원", "오염도", "오차율", "강수량", "강의실", "고령화", "서비스",
+    "서술형", "노동자", "노인층", "민주주", "박물관", "백과사", "배경지", "심리학",
+    "신재생", "양성자", "우주선", "유전자", "유기체", "정보화", "주제어", "전시회",
+    "전자기", "조원들", "이산화", "고등학", "정치학", "경제학", "문학적", "임계점",
+    "최적화", "최댓값", "최솟값", "장기간", "단기간", "주기율", "구심력", "원심력",
+    "전동기", "발전기", "전기장", "자기장", "안내문", "신문사", "문제집", "조사지",
+    "정의감", "책임감", "성실성", "주체성", "협동심", "호기심", "고정관", "고유명",
 }
+
+# 3글자 이름 후보의 끝 글자 판정 (조사·어미가 붙은 일반어 '오차를·조사해·신호의' 배제).
+# _HARD_END: 이름 끝 글자로 거의 쓰이지 않는 조사·어미 → 문맥 근거(이름표·학생 등) 없으면 거부.
+# _SOFT_END: 이름에도 흔한 글자(지은·하은·민지·태한) → 조사가 붙은 형태('김지은은')로도
+#            등장했거나 문맥 근거가 있을 때만 인정.
+_HARD_END = frozenset("을를이가의와과에해했며고게던된됨함음적들히")
+_SOFT_END = frozenset("은는도만서로한하지")
 
 # 이름 뒤에 붙을 수 있는 조사 (오탐 판별용 — 떼어낸 형태가 흔한 명사면 이름이 아니다)
 _JOSA_TAIL = ("은", "는", "이", "가", "을", "를", "의", "와", "과", "도", "만", "에", "서", "로")
@@ -33,8 +60,11 @@ _NAME_PATTERN = re.compile(rf"(?<![가-힣])[{_SURNAMES}][가-힣]{{1,2}}(?![가
 # 성씨 + 1~2글자 뒤에 (공백 있을 수도 있음) "학생"이 바로 이어지는 경우
 _NAME_STUDENT_PATTERN = re.compile(rf"(?<![가-힣])([{_SURNAMES}][가-힣]{{1,2}})(?=\s*학생)")
 # 성씨 + 1~2글자 뒤에 (공백 있을 수도 있음) "학생/군/양"이 이어지는 경우 (자동 탐지용)
+# - "학생"은 2~3글자 모두 허용('학생회·학생들' 제외).
+# - "군/양"은 '정보 양이'처럼 일반어와 겹치므로 3글자 이름에만 허용.
 _NAME_TITLE_PATTERN = re.compile(
-    rf"(?<![가-힣])([{_SURNAMES}][가-힣]{{1,2}})(?=\s*(?:학생|군|양))"
+    rf"(?<![가-힣])([{_SURNAMES}][가-힣]{{1,2}})(?=\s*학생(?!회|들))"
+    rf"|(?<![가-힣])([{_SURNAMES}][가-힣]{{2}})(?=\s*(?:군|양)(?:은|는|이|가|을|를|의|과|와|도|만|에게)?(?![가-힣]))"
 )
 # 성씨 + 1~2글자 뒤에 조사가 바로 붙은 경우 (예: 김철수는, 김철수가) — 이름 부분만 포착.
 # 한국어 산문에서 이름은 대부분 조사와 붙어 쓰이므로 자동 탐지에서는 이 형태도 센다.
@@ -52,8 +82,9 @@ _NAME_CLASS_PATTERN = re.compile(
 )
 # 5자리 학번
 _STUDENT_NO_PATTERN = re.compile(r"\b\d{5}\b")
-# 휴대전화 번호
-_PHONE_PATTERN = re.compile(r"01[016-9][-\s]?\d{3,4}[-\s]?\d{4}")
+# 휴대전화 번호 (구분자: 하이픈·점·공백·유니코드 대시. 앞뒤 숫자 경계로 주민번호 내부 오탐 방지)
+_PHONE_SEP = "[-." + chr(0x2010) + chr(0x2011) + chr(0x2012) + chr(0x2013) + chr(0x2014) + r"\s]?"
+_PHONE_PATTERN = re.compile(r"(?<!\d)01[016-9]" + _PHONE_SEP + r"\d{3,4}" + _PHONE_SEP + r"\d{4}(?!\d)")
 # 주민등록번호
 _RRN_PATTERN = re.compile(r"\d{6}[-\s]?[1-4]\d{6}")
 # 이메일 주소
@@ -117,22 +148,113 @@ def suggest_mask_candidates(
 
 def build_mask_map(mask_words: list[str]) -> list[tuple[str, str]]:
     """마스킹 단어 → 치환 토큰 쌍 목록을 만든다. 긴 단어부터 치환되도록 정렬."""
-    uniq = sorted({w.strip() for w in mask_words if w.strip()}, key=len, reverse=True)
+    words = {w.strip() for w in mask_words if w and w.strip()}
+    # 토큰 문법('《비공개N》')의 일부인 단어는 등록하지 않는다 (복원 시 토큰과 뒤섞임).
+    words = {w for w in words if not _is_token_fragment(w)}
+    uniq = sorted(words, key=lambda w: (-len(w), w))
     return [(w, f"《비공개{i + 1}》") for i, w in enumerate(uniq)]
 
 
+# 마스킹 토큰 문법
+_TOKEN_TEXT = "《비공개》"
+_TOKEN_FRAGMENT_RE = re.compile(r"《?비공개\d*》?")
+_STD_TOKEN_RE = re.compile(r"《비공개(\d+)》")
+# 모델이 살짝 변형한 토큰까지 허용: '《비공개 1》', '<<비공개1>>', '〈비공개1〉', '(비공개1)', '비공개1는'
+# 괄호 '()'·'[]'는 원문의 '학생(《비공개2》)' 같은 괄호를 먹을 수 있어 제외한다.
+_OPEN = "《〈<＜«‹「『"
+_CLOSE = "》〉>＞»›」』"
+_LOOSE_TOKEN_RE = re.compile(
+    rf"[{_OPEN}]{{1,2}}\s*비공개\s*(\d+)\s*[{_CLOSE}]{{0,2}}"
+    rf"|(?<![가-힣])비공개\s?(\d+)(?!\d)(?:\s*[{_CLOSE}]{{1,2}})?"
+)
+# 복원 후에도 남은 토큰 흔적 탐지용
+_LEFTOVER_TOKEN_RE = re.compile(r"비공개\s?\d+")
+
+
+def _is_token_fragment(word: str) -> bool:
+    """'비공개'·'비공개3'·'《비공개3》'처럼 토큰 자체로 읽히는 단어인지 (등록 제외 대상)."""
+    if not word:
+        return False
+    return bool(_TOKEN_FRAGMENT_RE.fullmatch(word))
+
+
+def _overlaps_token_text(word: str) -> bool:
+    """'공개'·'《'처럼 토큰 글자의 일부인 단어인지 (마스킹은 하되 경고 대상)."""
+    return bool(word) and word in _TOKEN_TEXT
+
+
+def find_mask_word_conflicts(mask_words: list[str]) -> list[str]:
+    """마스킹 등록어 중 문제가 될 수 있는 항목에 대한 경고 문구 목록을 돌려준다.
+
+    - 토큰 자체로 읽히는 단어('비공개', '비공개3'): build_mask_map에서 제외됨.
+    - 토큰 글자의 일부인 단어('공개', '《'): 마스킹은 하지만 경고.
+    - 1~2자리 숫자만인 단어: 본문의 모든 해당 숫자(날짜·쪽수 등)가 가려짐.
+    """
+    warnings: list[str] = []
+    for w in sorted({(w or "").strip() for w in mask_words} - {""}):
+        if _is_token_fragment(w):
+            warnings.append(f"'{w}'는 마스킹 토큰과 겹쳐 등록에서 제외됩니다.")
+        elif _overlaps_token_text(w):
+            warnings.append(f"'{w}'는 마스킹 토큰 글자와 겹칩니다 — 응답 복원 결과를 확인하세요.")
+        elif w.isdigit() and len(w) <= 2:
+            warnings.append(f"'{w}'처럼 짧은 숫자는 본문의 모든 같은 숫자를 가립니다.")
+    return warnings
+
+
 def apply_mask(text: str, mask_map: list[tuple[str, str]]) -> str:
-    """API 전송 전 개인정보 단어를 토큰으로 치환한다."""
+    """API 전송 전 개인정보 단어를 토큰으로 치환한다.
+
+    한 번의 정규식 치환(긴 단어 우선 alternation)으로 처리해, 앞서 넣은 토큰 안의
+    글자('비공개'·숫자)가 다른 등록어에 다시 치환되는 연쇄 오염을 막는다.
+    """
+    if not text or not mask_map:
+        return text
+    table: dict[str, str] = {}
     for word, token in mask_map:
-        text = text.replace(word, token)
-    return text
+        if word and word not in table and not _is_token_fragment(word):
+            table[word] = token
+    if not table:
+        return text
+    pattern = re.compile(
+        "|".join(re.escape(w) for w in sorted(table, key=len, reverse=True))
+    )
+    return pattern.sub(lambda m: table[m.group(0)], text)
 
 
 def remove_mask(text: str, mask_map: list[tuple[str, str]]) -> str:
-    """API 응답에 남은 토큰을 원래 단어로 복원한다."""
+    """API 응답에 남은 토큰을 원래 단어로 복원한다.
+
+    표준 토큰 외에 모델이 살짝 바꾼 형태('《비공개 1》', '<<비공개1>>', '〈비공개1〉',
+    '비공개1는')도 맵에 있는 번호면 복원한다. 맵에 없는 번호는 그대로 둔다.
+    """
+    if not text or not mask_map:
+        return text
+    by_num: dict[int, str] = {}
+    exact: dict[str, str] = {}
     for word, token in mask_map:
-        text = text.replace(token, word)
+        m = _STD_TOKEN_RE.fullmatch(token or "")
+        if m:
+            by_num.setdefault(int(m.group(1)), word)
+        elif token:
+            exact.setdefault(token, word)
+    if exact:
+        pat = re.compile("|".join(re.escape(t) for t in sorted(exact, key=len, reverse=True)))
+        text = pat.sub(lambda m: exact[m.group(0)], text)
+    if by_num:
+        def _restore(m: re.Match) -> str:
+            num = next(g for g in m.groups() if g is not None)
+            word = by_num.get(int(num))
+            return word if word is not None else m.group(0)
+
+        # 표준 토큰을 먼저 정확히 복원하고, 남은 변형 토큰만 느슨하게 복원한다.
+        text = _STD_TOKEN_RE.sub(_restore, text)
+        text = _LOOSE_TOKEN_RE.sub(_restore, text)
     return text
+
+
+def find_unrestored_tokens(text: str) -> list[str]:
+    """복원 후에도 남은 '비공개N' 형태의 토큰 흔적을 찾아 돌려준다 (검증·경고용)."""
+    return _LEFTOVER_TOKEN_RE.findall(text or "")
 
 
 def mask_findings(
@@ -152,46 +274,113 @@ def mask_findings(
     ]
 
 
+def _is_cluster_continuation(ch: str) -> bool:
+    """결합 문자·조합형 한글 중성/종성처럼 앞 글자에 붙는 문자인지."""
+    cp = ord(ch)
+    return (
+        unicodedata.combining(ch) != 0
+        or 0x1160 <= cp <= 0x11FF
+        or 0xD7B0 <= cp <= 0xD7FF
+    )
+
+
+def _nfkc_with_map(text: str) -> tuple[str, list[int], list[int]]:
+    """NFKC 정규화 문자열과, 정규화 문자 위치 → 원문 [시작, 끝) 위치 대응표를 만든다.
+
+    전각 숫자·전각 @·조합형 한글 등을 정규화해 패턴을 찾고, 결과는 원문 구간으로
+    되돌려 원문 그대로의 표현을 마스킹할 수 있게 한다.
+    """
+    out: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    i, n = 0, len(text)
+    while i < n:
+        j = i + 1
+        while j < n and _is_cluster_continuation(text[j]):
+            j += 1
+        norm = unicodedata.normalize("NFKC", text[i:j])
+        for ch in norm:
+            out.append(ch)
+            starts.append(i)
+            ends.append(j)
+        i = j
+    return "".join(out), starts, ends
+
+
+def _orig_span(starts: list[int], ends: list[int], s: int, e: int) -> tuple[int, int]:
+    """정규화 문자열의 [s, e) 구간을 원문 구간으로 바꾼다."""
+    return starts[s], ends[e - 1]
+
+
+def _name_ending_ok(word: str, particle_seen: set[str]) -> bool:
+    """3글자 이름 후보의 끝 글자가 조사·어미처럼 보이지 않는지 판정한다."""
+    if len(word) != 3:
+        return True
+    last = word[-1]
+    if last in _HARD_END:
+        return False
+    if last in _SOFT_END and word not in particle_seen:
+        return False
+    return True
+
+
 def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]:
     """전송 텍스트에서 개인정보로 판단되는 표현을 보수적으로 탐지한다.
 
-    - 인명: 성씨 + 1~2 한글의 독립 단어가 2회 이상 등장하거나 뒤에 "학생/군/양"이
-      이어지는 경우 (불용어 제외, 최대 _AUTO_NAME_LIMIT개).
+    - 인명(문맥 강도 순으로 채택):
+      3: 이름표('이름: OOO')·학반 표기('2반 OOO')·'OOO 학생/군/양' — 2~3글자.
+      2: 한 텍스트 안에서 2회 이상 반복된 3글자(조사 붙은 형태 포함).
+      1: 서로 다른 텍스트 2개 이상에 등장한 3글자(전체 텍스트의 절반 이하일 때만).
+      빈도는 텍스트별로 세며(합산 X), 일괄 처리처럼 텍스트가 4개 이상인데 절반 넘는
+      텍스트에 공통으로 나오는 말은 템플릿 문구로 보고 제외한다. 2글자는 문맥 근거가
+      있을 때만, 조사·어미로 끝나는 3글자('오차를·조사해·신호의')는 제외한다.
     - 학번: 5자리 숫자. 전화번호·주민등록번호·이메일: 패턴 일치 전부 (상한 없음).
+      전각 숫자·전각 @ 등은 NFKC 정규화 후 찾되 원문 표기 그대로 돌려준다.
     이미 등록된 단어(existing)와 포함 관계인 표현은 제외하며,
     긴 표현이 먼저 치환되도록 길이 내림차순으로 반환한다.
     """
     existing = existing or []
-    name_counts: Counter = Counter()
-    suffix_names: set[str] = set()
+    texts = [t for t in (texts or []) if t]
+    n_texts = len(texts)
+
+    per_text_counts: list[Counter] = []
+    particle_seen: set[str] = set()
+    strong_ctx: set[str] = set()  # 이름표·학반
+    title_ctx: set[str] = set()  # 학생/군/양
     others: list[str] = []
 
     for text in texts:
-        if not text:
-            continue
-        for m in _NAME_PATTERN.findall(text):
-            if m not in _NAME_STOPWORDS:
-                name_counts[m] += 1
+        norm, starts, ends = _nfkc_with_map(text)
+        counts: Counter = Counter()
+        for m in _NAME_PATTERN.finditer(norm):
+            w = m.group(0)
+            if len(w) == 3:
+                counts[w] += 1
         # 조사가 붙은 형태도 같은 이름의 출현으로 센다 (김철수는/김철수가 → 2회)
-        for m in _NAME_PARTICLE_PATTERN.findall(text):
-            if m not in _NAME_STOPWORDS:
-                name_counts[m] += 1
-        for m in _NAME_TITLE_PATTERN.findall(text):
-            if m not in _NAME_STOPWORDS:
-                suffix_names.add(m)
+        for m in _NAME_PARTICLE_PATTERN.finditer(norm):
+            w = m.group(1)
+            if len(w) == 3:
+                counts[w] += 1
+                particle_seen.add(w)
+        per_text_counts.append(counts)
+        for m in _NAME_TITLE_PATTERN.finditer(norm):
+            w = m.group(1) or m.group(2)
+            if w:
+                title_ctx.add(w)
         # 이름표('이름: OOO')·학반 표기('3학년 2반 OOO')는 1회만 나와도 이름으로 본다.
         # 수행평가 제출물은 표지에 이름이 한 번만 적히는 경우가 많다.
         for pattern in (_NAME_LABEL_PATTERN, _NAME_CLASS_PATTERN):
-            for m in pattern.findall(text):
-                if not _looks_like_common_word(m):
-                    suffix_names.add(m)
+            for m in pattern.finditer(norm):
+                strong_ctx.add(m.group(1))
         for pattern in (
             _STUDENT_NO_PATTERN,
             _PHONE_PATTERN,
             _RRN_PATTERN,
             _EMAIL_PATTERN,
         ):
-            others.extend(pattern.findall(text))
+            for m in pattern.finditer(norm):
+                s, e = _orig_span(starts, ends, m.start(), m.end())
+                others.append(text[s:e])
 
     def _excluded(word: str) -> bool:
         # 기존 등록어와 포함 관계면 제외 (부분/상위 문자열 모두)
@@ -202,17 +391,55 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
                 return True
         return False
 
+    max_count: Counter = Counter()
+    doc_freq: Counter = Counter()
+    for counts in per_text_counts:
+        for w, c in counts.items():
+            doc_freq[w] += 1
+            if c > max_count[w]:
+                max_count[w] = c
+
+    scored: dict[str, int] = {}
+    for w in strong_ctx:
+        if not _looks_like_common_word(w) and (len(w) != 3 or w[-1] not in _HARD_END):
+            scored[w] = 3
+    for w in title_ctx:
+        if w in scored or _looks_like_common_word(w):
+            continue
+        # 'OOO 학생'은 문맥이 있으므로 '지은·하은' 같은 끝 글자는 허용하되,
+        # '성실한·우수한 학생' 같은 관형형(-한)과 조사·어미 끝 글자는 거부한다.
+        if len(w) == 3 and (
+            w[-1] in _HARD_END or (w[-1] == "한" and w not in particle_seen)
+        ):
+            continue
+        scored[w] = 3
+    template_cut = n_texts // 2 if n_texts >= 4 else None
+    for w in set(max_count):
+        if w in scored or _looks_like_common_word(w):
+            continue
+        if not _name_ending_ok(w, particle_seen):
+            continue
+        df = doc_freq[w]
+        if template_cut is not None and df > template_cut:
+            continue  # 여러 학생 텍스트에 공통인 템플릿 문구
+        if max_count[w] >= 2:
+            scored[w] = 2
+        elif df >= 2:
+            scored[w] = 1
+
+    name_limit = max(_AUTO_NAME_LIMIT, 2 * n_texts)
     names = [
         w
         for w in sorted(
-            set(name_counts) | suffix_names,
-            key=lambda w: -max(name_counts.get(w, 0), 1 if w in suffix_names else 0),
+            scored,
+            key=lambda w: (-scored[w], -max_count.get(w, 0), -doc_freq.get(w, 0), w),
         )
-        if (name_counts.get(w, 0) >= 2 or w in suffix_names) and not _excluded(w)
-    ][:_AUTO_NAME_LIMIT]
+        if not _excluded(w)
+    ][:name_limit]
 
     found: list[str] = names + [w for w in others if not _excluded(w)]
-    ordered = sorted({w for w in found if w}, key=len, reverse=True)
+    found = [w for w in found if w and not _is_token_fragment(w)]
+    ordered = sorted(set(found), key=lambda w: (-len(w), w))
     # 서로 포함 관계인 탐지 결과는 긴 쪽만 남긴다 (예: 주민번호 안에서 잡힌 전화번호 오탐).
     result: list[str] = []
     for w in ordered:
@@ -233,8 +460,9 @@ def extend_mask_map(
     detected = detect_pii(texts, existing=existing)
     if not detected:
         return base_map, []
-    # base_map이 이미 쓰고 있는 토큰 번호 뒤를 이어서 부여한다.
-    start = len(base_map)
+    # base_map이 이미 쓰고 있는 토큰 번호 뒤를 이어서 부여한다 (번호 충돌 방지).
+    used = [int(m.group(1)) for _, t in base_map if (m := _STD_TOKEN_RE.fullmatch(t or ""))]
+    start = max([len(base_map)] + used)
     extended = list(base_map) + [
         (w, f"《비공개{start + i + 1}》") for i, w in enumerate(detected)
     ]

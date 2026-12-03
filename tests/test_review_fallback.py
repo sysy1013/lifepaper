@@ -34,7 +34,11 @@ def test_rules_only_matches_success_path_rule_part(monkeypatch):
     assert rules_only_review(text, ["클래스룸"], mask) == expected
     words = {f["word"] for f in expected}
     assert {"TOEIC", "구글", "클래스룸"} <= words
-    assert all(f["source"] == "규칙 기반" and f["severity"] == "주의" for f in expected)
+    assert all(f["source"] == "규칙 기반" for f in expected)
+    sev = {f["word"]: f["severity"] for f in expected}
+    # 공인어학시험은 rulebook 'definite' → 위반(기재 불가), 상호명·금칙어는 주의(확인 필요)
+    assert sev["TOEIC"] == "위반"
+    assert sev["구글"] == "주의" and sev["클래스룸"] == "주의"
 
 
 def test_build_rules_only_result_single_flags_ai_off():

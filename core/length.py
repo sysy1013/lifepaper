@@ -24,7 +24,14 @@ DEFAULT_TOLERANCE = 0.08
 SAFETY_MARGIN = 0.97
 
 # 문장 끝: 마침표·물음표·느낌표 뒤가 공백/줄바꿈/끝일 때 (3.5 같은 소수점은 제외)
-_SENT_END = re.compile(r"[.!?。](?=\s|$)")
+_SENT_END = re.compile(r"[.!?。…]+(?=\s|$)")
+# 이미 문장 끝 부호로 끝났으면 마침표를 덧붙이지 않는다('탐구함….' 이중 부호 방지)
+_ENDS_WITH_PUNCT = (".", "!", "?", "。", "…")
+
+
+def _close_sentence(s: str) -> str:
+    s = s.rstrip().rstrip(",").rstrip()
+    return s if s.endswith(_ENDS_WITH_PUNCT) else s + "."
 # 절 경계: 쉼표 뒤 공백
 _CLAUSE_END = re.compile(r",(?=\s)")
 
@@ -60,13 +67,13 @@ def trim_to_limit(text: str, limit: int, unit: str) -> tuple[str, str]:
 
     # 첫 문장도 넘침 → 절 경계
     for m in reversed(list(_CLAUSE_END.finditer(text))):
-        cand = text[: m.start()].rstrip() + "."
+        cand = _close_sentence(text[: m.start()])
         if measure(cand, unit) <= limit:
             return cand, "문장 일부(쉼표 뒤) 덜어냄 — 끝맺음 확인 필요"
     # 낱말 경계
     words = [m.start() for m in re.finditer(r"\s", text)]
     for pos in reversed(words):
-        cand = text[:pos].rstrip().rstrip(",") + "."
+        cand = _close_sentence(text[:pos])
         if measure(cand, unit) <= limit:
             return cand, "낱말 경계에서 잘라냄 — 끝맺음 확인 필요"
     return "", "상한이 너무 작아 다듬을 수 없음"
@@ -107,6 +114,9 @@ def adjust_to_target(
     if target <= 0:
         raise ValueError("목표 분량은 1 이상이어야 합니다.")
     lower = int(target * (1 - tolerance))
+    if not (text or "").strip():
+        # 빈 원문은 AI를 부르지 않는다(지어낸 내용으로 채우는 것을 막음).
+        return _result(text or "", False, unit, 0, "원문이 비어 있어 분량을 조절하지 않았습니다.")
 
     def in_band(t: str) -> bool:
         return lower <= measure(t, unit) <= target
