@@ -11,6 +11,7 @@ Gemini로 나간 모든 contents·system_instruction에 학생 이름·학번·�
 - 자동 탐지: 학번 20417, 전화 010-2741-8836, 이름표 '이름: 윤채아'
 """
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 import re
 
 import pytest
@@ -242,7 +243,7 @@ def _app():
     from streamlit.testing.v1 import AppTest
 
     def go():
-        at = AppTest.from_file("app.py", default_timeout=180)
+        at = AppTest.from_file(_APP_PY, default_timeout=180)
         at.secrets["GEMINI_API_KEY"] = FAKE_KEY
         at.session_state["auth_ok"] = True
         at.run()

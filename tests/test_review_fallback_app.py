@@ -4,6 +4,7 @@
 Gemini 호출부(core.gemini.analyze_with_gemini)를 예외를 던지도록 바꿔 실제 API는 부르지 않는다.
 """
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
 
@@ -44,7 +45,7 @@ def app_factory(monkeypatch):
         old = os.getcwd()
         os.chdir(ROOT)
         try:
-            at = AppTest.from_file("app.py", default_timeout=120)
+            at = AppTest.from_file(_APP_PY, default_timeout=120)
             at.secrets["GEMINI_API_KEY"] = FAKE_KEY
             at.session_state["auth_ok"] = True
             at.run()
@@ -174,7 +175,7 @@ def test_image_preprocess_cached_per_session(monkeypatch):
     monkeypatch.setattr(gemini, "verify_transcription_with_gemini", lambda *a, **k: [])
 
     def go():
-        at = AppTest.from_file("app.py", default_timeout=120)
+        at = AppTest.from_file(_APP_PY, default_timeout=120)
         at.secrets["GEMINI_API_KEY"] = FAKE_KEY
         at.session_state["auth_ok"] = True
         at.run()

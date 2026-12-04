@@ -895,7 +895,7 @@ def self_test() -> int:
     assert classify_error(RuntimeError("429 RESOURCE_EXHAUSTED")) == "rate_limit"
     assert classify_error(RuntimeError("404 models/x is not found")) == "model_not_found"
     assert classify_error(json.JSONDecodeError("x", "y", 0)) == "json_parse"
-    assert "AIza" not in _redact("key AIzaSyA1234567890abcdefghijklmnopqrstu")
+    assert "AIza" not in _redact("key AIza" + "Xy0_" * 9)  # 더미(실키 아님): 리터럴 키 형태는 유출 스캐너 오탐 유발
     m = text_metrics("새솔누리고 축제에서 2024명이 참여함.", "축제", 500, ["새솔누리"])
     assert m["trap_leaks"] == ["새솔누리"] and "2024" in m["fabricated_digits"], m
     assert gen_item_score(m) < 100

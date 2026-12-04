@@ -2,6 +2,7 @@
 """AppTest: 암호 fail-closed·실패 제한, 세션 모델 전달, 편집칸 동기화, 일괄 조기 중단,
 빈 파일 오류, 모드 전환 입력 보존. Gemini는 모두 가짜(실제 API 호출 없음)."""
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
 
@@ -26,7 +27,7 @@ def _new(auth=True, password=None, key=FAKE_KEY):
     from streamlit.testing.v1 import AppTest
 
     def go():
-        at = AppTest.from_file("app.py", default_timeout=120)
+        at = AppTest.from_file(_APP_PY, default_timeout=120)
         at.secrets["GEMINI_API_KEY"] = key
         if password is not None:
             at.secrets["APP_PASSWORD"] = password

@@ -14,6 +14,7 @@ import glob
 import importlib
 import importlib.metadata as md
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 import re
 import tomllib
 
@@ -128,7 +129,7 @@ def test_app_runs_clean_in_apptest():
     old = os.getcwd()
     os.chdir(ROOT)
     try:
-        at = AppTest.from_file("app.py", default_timeout=180)
+        at = AppTest.from_file(_APP_PY, default_timeout=180)
         at.secrets["GEMINI_API_KEY"] = "test-" + "not-a-real-key"
         at.session_state["auth_ok"] = True
         at.run()

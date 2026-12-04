@@ -264,7 +264,7 @@ def ocr_pdf_text(data: bytes, max_pages: int = 10, dpi: int = 200) -> str:
             page = doc[page_no]
             page_dpi = _safe_render_dpi(page.rect.width, page.rect.height, dpi, max_pixels)
             pix = page.get_pixmap(dpi=page_dpi)
-            with Image.open(io.BytesIO(pix.tobytes("png"))) as img:
+            with Image.open(io.BytesIO(pix.tobytes("png")), formats=("PNG",)) as img:
                 try:
                     page_text = pytesseract.image_to_string(
                         img, lang="kor+eng", config=OCR_CONFIG

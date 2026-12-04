@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """공통 전송 게이트(render_risk_gate)·자동 마스킹 끔·모두 지우기 AppTest."""
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
 
@@ -20,7 +21,7 @@ def app():
     old = os.getcwd()
     os.chdir(ROOT)
     try:
-        at = AppTest.from_file("app.py", default_timeout=60)
+        at = AppTest.from_file(_APP_PY, default_timeout=60)
         at.secrets["GEMINI_API_KEY"] = FAKE_KEY
         at.session_state["auth_ok"] = True
         at.run()

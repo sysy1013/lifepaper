@@ -2,6 +2,7 @@
 """키·개인정보 유출 방지 하드닝 테스트 (core/security.py, app.py 오류 표시, 저장소·디스크 정적 검사)."""
 
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 import re
 import shutil
 import subprocess
@@ -152,7 +153,7 @@ def test_app_never_shows_api_key_on_gemini_error(monkeypatch):
     old = os.getcwd()
     os.chdir(ROOT)
     try:
-        at = AppTest.from_file("app.py", default_timeout=60)
+        at = AppTest.from_file(_APP_PY, default_timeout=60)
         at.secrets["GEMINI_API_KEY"] = FAKE_AQ
         at.run()
         method = next(r for r in at.radio if "붙여넣기" in r.options)
@@ -180,7 +181,7 @@ def test_clear_all_removes_image_state():
     old = os.getcwd()
     os.chdir(ROOT)
     try:
-        at = AppTest.from_file("app.py", default_timeout=60)
+        at = AppTest.from_file(_APP_PY, default_timeout=60)
         # 로컬 secrets.toml(접근 암호 등)을 읽지 않도록 테스트용 secrets만 쓴다
         at.secrets["GEMINI_API_KEY"] = FAKE_AQ
         at.run()

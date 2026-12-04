@@ -11,6 +11,9 @@ import warnings
 # 압축 폭탄 이미지 방어: 픽셀 수 상한(약 4천만 = 6300x6300). 학생부 캡처·A4 300dpi 스캔
 # (약 2500x3500 = 9백만)은 넉넉히 통과한다. 수 KB PNG가 수 GB 비트맵으로 풀리는 것을 막는다.
 MAX_IMAGE_PIXELS = 40_000_000
+# 업로드 허용 형식(png/jpg/webp)의 디코더만 쓴다. 확장자를 바꾼 TGA·PSD·FITS 등이
+# Pillow의 다른 디코더(취약점 이력 다수)로 들어가지 못하게 내용 기준으로도 막는다.
+ALLOWED_PIL_FORMATS = ("PNG", "JPEG", "WEBP")
 _TOO_BIG_MSG = "이미지가 너무 큽니다. 해상도를 낮추거나 화면 캡처로 다시 올려 주세요."
 
 
@@ -104,7 +107,7 @@ def prepare_image(data: bytes, mime: str) -> tuple[bytes, str]:
         with warnings.catch_warnings():
             # PIL은 한도 초과 시 경고(1~2배) 또는 오류(2배 초과)를 낸다 → 둘 다 거부
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            img = Image.open(io.BytesIO(data))
+            img = Image.open(io.BytesIO(data), formats=ALLOWED_PIL_FORMATS)
             w, h = img.size
             if w * h > MAX_IMAGE_PIXELS:
                 raise ValueError(_TOO_BIG_MSG)

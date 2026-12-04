@@ -5,6 +5,7 @@ Gemini 호출부(core.gemini.*)는 모두 가짜로 바꿔 실제 API는 부르�
 """
 import io
 import os
+_APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
 
@@ -44,7 +45,7 @@ def make_app():
 
     def make(key=FAKE_KEY):
         def go():
-            at = AppTest.from_file("app.py", default_timeout=120)
+            at = AppTest.from_file(_APP_PY, default_timeout=120)
             # 빈 키도 명시적으로 넣어 로컬 secrets.toml의 실제 키가 쓰이지 않게 한다.
             at.secrets["GEMINI_API_KEY"] = key
             at.session_state["auth_ok"] = True
