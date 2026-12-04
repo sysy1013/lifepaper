@@ -15,6 +15,7 @@ from core.masking import (
     _RRN_PATTERN,
     _STUDENT_NO_PATTERN,
     _nfkc_with_map,
+    find_context_names,
     suggest_mask_candidates,
 )
 
@@ -130,7 +131,10 @@ def scan_identifying_risks(text: str, existing: list[str] | None = None) -> list
             s, e = n_starts[m.start()], n_ends[m.end() - 1]
             _add(out, kind, text[s:e], s, e)
 
-    # 이름 후보는 기존 마스킹 제안 로직(반복 등장·'OOO 학생' 형태)을 재사용한다.
+    # 이름 후보는 기존 마스킹 제안 로직(3글자 반복·'OOO 학생' 형태)과, 문맥 근거가 분명한
+    # 이름표·학반·'OOO 학생' 탐지(닫힌 성씨 목록 밖 '채하은·천서윤', '이름: 하은' 포함)를 함께 쓴다.
+    # 2글자 반복('하천 … 하천')은 대부분 일반 명사라 문맥 근거 없이는 잡지 않는다.
+    names: list[str] = []
     for name in suggest_mask_candidates([text], existing or []):
         if name.isdigit():
             continue  # 5자리 숫자는 위에서 학번으로 처리
@@ -141,6 +145,12 @@ def scan_identifying_risks(text: str, existing: list[str] | None = None) -> list
         # '오차를·조사해·신호의'처럼 조사·어미로 끝나는 3글자는 이름이 아니다.
         if len(name) == 3 and name[-1] in _HARD_END:
             continue
+        names.append(name)
+    for name in find_context_names([text]):
+        if name in names or any(e and (name in e or e in name) for e in (existing or [])):
+            continue
+        names.append(name)
+    for name in names:
         for m in re.finditer(rf"(?<![가-힣]){re.escape(name)}", text):
             _add(out, KIND_NAME, name, m.start(), m.end())
 
