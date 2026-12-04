@@ -76,10 +76,78 @@ _NAME_PARTICLE_PATTERN = re.compile(
     rf"(?<![가-힣])([{_SURNAMES}][가-힣]{{1,2}})"
     r"(?=(?:은|는|이|가|을|를|의|와|과|도|만|께|에게|이나|나)(?![가-힣]))"
 )
+# 이름표 낱말: '이름'·'성명'·'학생명'·'제출자'·'작성자'(앞에 '학생'이 붙어도 됨). 낱말 앞은 한글이 아니고
+# 뒤에는 콜론 또는 공백이 있어야 한다('성명서를'·'이름이' 같은 낱말 속 일치 방지).
+_LABEL_WORDS = r"(?<![가-힣])(?:학생\s*)?(?:이름|성명|학생명|제출자|작성자)"
 # "이름: 이영희", "제출자 이영희"처럼 이름임이 분명한 문맥 (1회만 나와도 인정)
 _NAME_LABEL_PATTERN = re.compile(
-    rf"(?:이름|성명|학생명|제출자|작성자)\s*[:：]?\s*([{_SURNAMES}][가-힣]{{1,2}})(?![가-힣])"
+    rf"{_LABEL_WORDS}(?:\s*[:：]\s*|\s+)([{_SURNAMES}][가-힣]{{1,2}})(?![가-힣])"
 )
+
+# ── 닫힌 성씨 목록 밖의 이름(채수아·표지민·남궁민수) — 명시적 이름표·'학생' 문맥에서만 ──
+# 드문 성씨까지 넣은 확장 목록(이름표 콜론 없음·'OOO 학생' 문맥 전용)과 두 글자 성씨.
+_EXT_SURNAMES = _SURNAMES + (
+    "채표염변편견경계공국기길나단도동두라마맹명모목묵반방복빈사상석선설소승시아어엄여연엽예옥온왕요용운원"
+    "위육은음인자제좌지진천초추태판팽평포풍피필하학함해현형호화환후흥갈감옹"
+)
+_COMPOUND_SURNAMES = ("남궁", "제갈", "선우", "독고", "황보", "사공", "서문", "동방")
+_COMPOUND_RE = "|".join(_COMPOUND_SURNAMES)
+# 이름표 + 아무 한글 2~4자. 콜론('이름: ')이 있으면 성씨 제한 없이, 없으면 확장 성씨·3자(복성 4자)만.
+_NAME_LABEL_OPEN_PATTERN = re.compile(
+    rf"{_LABEL_WORDS}(?:\s*([:：])\s*|\s+)([가-힣]{{2,4}})(?![가-힣])"
+)
+# 'OOO 학생' — 확장 성씨 + 2자 또는 복성 + 2자 ('학생회·학생들' 제외)
+_NAME_TITLE_OPEN_PATTERN = re.compile(
+    rf"(?<![가-힣])((?:{_COMPOUND_RE})[가-힣]{{2}}|[{_EXT_SURNAMES}][가-힣]{{2}})(?=\s*학생(?!회|들))"
+)
+# 확장 성씨로 시작하는 교과 용어(이름표·'학생' 문맥에서도 이름이 아님)
+_TERM_STOPWORDS = frozenset(
+    {
+        "표현형", "유전형", "표준화", "표본", "표면적", "표지판", "염색체", "염기서", "염분도", "변화량",
+        "변화율", "변이체", "변환식", "편미분", "편차값", "반응물", "반응식", "생성물", "방정식", "방향성",
+        "도함수", "도형들", "동위체", "동역학", "운동량", "원자량", "원소들", "위치량", "열량계",
+        "용해도", "용질량", "질량비", "석회암", "소화액", "연소열", "연속체", "공명체", "공식들",
+    }
+)
+# 3자 교과 용어 끝 글자(이름 끝으로는 거의 안 쓰임) — 확장 성씨 문맥에서만 쓴다.
+_TERM_END = frozenset("량률율체력법론질값액핵막층류물계식")
+# '성실한·이끄는·어려운 학생' 같은 관형형 끝 글자 — 확장 성씨 '학생' 문맥에서 거부
+_ADNOMINAL_END = frozenset("한는던된할운적별인일")
+
+
+def _open_name_blocked(w: str) -> bool:
+    """닫힌 목록 밖 이름 후보의 공통 거부 조건(흔한 낱말·교과 용어·조사·어미 끝)."""
+    if _looks_like_common_word(w) or w in _TERM_STOPWORDS:
+        return True
+    if len(w) >= 3 and w[:-1] in _TERM_STOPWORDS and w[-1] in _JOSA_TAIL:
+        return True
+    return len(w) >= 3 and w[-1] in _HARD_END
+
+
+def _starts_with_surname(w: str) -> bool:
+    if len(w) == 4:
+        return w[:2] in _COMPOUND_SURNAMES
+    return w[:1] in _EXT_SURNAMES
+
+
+def _open_label_name_ok(w: str, colon: bool) -> bool:
+    """이름표 뒤 이름 후보. 콜론이 있으면 2~4자 아무 한글, 없으면 확장 성씨 3자(복성 4자)만."""
+    if _open_name_blocked(w):
+        return False
+    if colon:
+        return True
+    if len(w) not in (3, 4) or not _starts_with_surname(w):
+        return False
+    return w[-1] not in _TERM_END
+
+
+def _open_title_name_ok(w: str, particle_seen: set[str]) -> bool:
+    """'OOO 학생' 후보(확장 성씨). 교과 용어 끝·관형형 끝('성실한·이끄는')은 거부."""
+    if _open_name_blocked(w) or not _starts_with_surname(w):
+        return False
+    if w[-1] in _TERM_END:
+        return False
+    return not (w[-1] in _ADNOMINAL_END and w not in particle_seen)
 # "3학년 2반 이영희", "2반 15번 이영희"처럼 학반·번호 뒤에 오는 이름 (1회만 나와도 인정)
 _NAME_CLASS_PATTERN = re.compile(
     rf"\d+\s*반\s*(?:\d+\s*번)?\s*([{_SURNAMES}][가-힣]{{1,2}})(?![가-힣])"
@@ -357,6 +425,7 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
     particle_seen: set[str] = set()
     strong_ctx: set[str] = set()  # 이름표·학반
     title_ctx: set[str] = set()  # 학생/군/양
+    open_title: set[str] = set()  # 닫힌 목록 밖 성씨 + '학생'
     others: list[str] = []
 
     for text in texts:
@@ -382,6 +451,14 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
         for pattern in (_NAME_LABEL_PATTERN, _NAME_CLASS_PATTERN):
             for m in pattern.finditer(norm):
                 strong_ctx.add(m.group(1))
+        # 성씨 목록에 없는 이름(채수아·표지민)도 이름표 바로 뒤면 인정한다(거부 조건은 별도).
+        for m in _NAME_LABEL_OPEN_PATTERN.finditer(norm):
+            w = m.group(2)
+            if w and _open_label_name_ok(w, bool(m.group(1))):
+                strong_ctx.add(w)
+        for m in _NAME_TITLE_OPEN_PATTERN.finditer(norm):
+            if m.group(1) and (len(m.group(1)) == 4 or m.group(1)[0] not in _SURNAMES):
+                open_title.add(m.group(1))
         for pattern in (
             _STUDENT_NO_PATTERN,
             _PHONE_PATTERN,
@@ -419,10 +496,13 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
         # 'OOO 학생'은 문맥이 있으므로 '지은·하은' 같은 끝 글자는 허용하되,
         # '성실한·우수한 학생' 같은 관형형(-한)과 조사·어미 끝 글자는 거부한다.
         if len(w) == 3 and (
-            w[-1] in _HARD_END or (w[-1] == "한" and w not in particle_seen)
+            w[-1] in _HARD_END or (w[-1] in "한는던된할" and w not in particle_seen)
         ):
             continue
         scored[w] = 3
+    for w in open_title:
+        if w not in scored and _open_title_name_ok(w, particle_seen):
+            scored[w] = 3
     template_cut = n_texts // 2 if n_texts >= 4 else None
     for w in set(max_count):
         if w in scored or _looks_like_common_word(w):

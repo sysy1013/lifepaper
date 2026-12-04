@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Gemini 클라이언트 어댑터 + 프롬프트 + LLM 호출 로직 (검토/수정/품질/초안/교정/분량)."""
 
+import contextlib
 import hashlib
 import json
 import random
@@ -176,16 +177,59 @@ def _record_usage(model_name: str, response) -> None:
         total = _as_int(getattr(meta, "total_token_count", 0))
     except Exception:  # pragma: no cover — 방어
         return
+    targets = [_USAGE]
+    acc = getattr(_CAPTURE, "acc", None)
+    if isinstance(acc, dict):
+        targets.append(acc)
     with _USAGE_LOCK:
-        row = _USAGE.setdefault(
-            model_name or "unknown",
-            {"calls": 0, "input_tokens": 0, "output_tokens": 0, "thoughts_tokens": 0, "total_tokens": 0},
-        )
-        row["calls"] += 1
-        row["input_tokens"] += prompt
-        row["output_tokens"] += output
-        row["thoughts_tokens"] += thoughts
-        row["total_tokens"] += total or (prompt + output + thoughts)
+        for store in targets:
+            row = store.setdefault(
+                model_name or "unknown",
+                {"calls": 0, "input_tokens": 0, "output_tokens": 0, "thoughts_tokens": 0, "total_tokens": 0},
+            )
+            row["calls"] += 1
+            row["input_tokens"] += prompt
+            row["output_tokens"] += output
+            row["thoughts_tokens"] += thoughts
+            row["total_tokens"] += total or (prompt + output + thoughts)
+
+
+# 호출 단위 사용량: 같은 스레드에서 capture_usage() 안에 일어난 호출만 따로 모은다
+# (_USAGE는 프로세스 전체 누적이라 여러 세션이 섞인다).
+_CAPTURE = threading.local()
+
+
+@contextlib.contextmanager
+def capture_usage():
+    """with capture_usage() as acc: ... — 블록 안 이 스레드의 실제 토큰 사용량을 acc에 모은다.
+
+    acc 형식은 get_usage_snapshot과 같다({model: {calls, input_tokens, ...}}). 중첩 가능.
+    """
+    prev = getattr(_CAPTURE, "acc", None)
+    acc: dict[str, dict[str, int]] = {}
+    _CAPTURE.acc = acc
+    try:
+        yield acc
+    finally:
+        _CAPTURE.acc = prev
+        if isinstance(prev, dict):
+            # 바깥 캡처에도 더한다(중첩 시 바깥 합계가 안쪽 호출을 놓치지 않게).
+            with _USAGE_LOCK:
+                for name, row in acc.items():
+                    dst = prev.setdefault(name, {k: 0 for k in row})
+                    for k, v in row.items():
+                        dst[k] = dst.get(k, 0) + v
+
+
+def usage_totals(usage) -> dict[str, int]:
+    """사용량 dict(모델별) → 합계 {calls, input_tokens, output_tokens, thoughts_tokens, total_tokens}."""
+    keys = ("calls", "input_tokens", "output_tokens", "thoughts_tokens", "total_tokens")
+    out = {k: 0 for k in keys}
+    for row in (usage or {}).values():
+        if isinstance(row, dict):
+            for k in keys:
+                out[k] += _as_int(row.get(k))
+    return out
 
 
 def get_usage_snapshot() -> dict[str, dict[str, int]]:

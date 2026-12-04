@@ -7,6 +7,10 @@
   키별 타입 검사 → 문자열 정리(보이지 않는 문자·제어 문자·외톨이 서로게이트 제거, 길이 상한).
   모르는 키는 버린다. 코드 실행 경로(pickle·eval 등)는 없다.
 - normalize_preset: 학교 프리셋(학교 이름·별칭, 학교 금칙어, 분량 기본값) 정규화.
+- v2(현재): 검토 결과(검출·과목 구간·AI 성공 여부)·수정본·품질 진단, 일괄 검토 결과, 일괄 초안
+  생성 맥락까지 저장한다. 검출 항목은 키 이름(소문자 식별자)·값 타입(문자열·bool·유한 숫자·위치)·
+  개수·길이를 모두 제한하고, 화면 문구로 쓰이는 값(오류·과목명)은 마크다운 링크·이미지 기호를 뺀다.
+  v1 파일은 그대로 읽는다(새 구역은 빈 값).
 
 작업 파일에는 학생 자료(이름·자기평가·초안)가 평문으로 들어간다. 서버에는 저장하지 않고
 교사 PC로 내려받기만 하며, 화면에서 '사용 후 삭제'를 안내한다.
@@ -21,8 +25,10 @@ from datetime import datetime
 from core.textclean import normalize_spaces, strip_invisible
 
 WORKFILE_FORMAT = "lifepaper-workfile"
-WORKFILE_VERSION = 1
-WORKFILE_MAX_BYTES = 3_000_000  # 불러올 파일 크기 상한(3MB)
+# v1: 설정·입력·초안·일괄 초안. v2: + 검토 결과(단일·일괄)·수정본·품질 진단·일괄 초안 생성 맥락.
+# v1 파일도 그대로 불러온다(없는 구역은 빈 값).
+WORKFILE_VERSION = 2
+WORKFILE_MAX_BYTES = 8_000_000  # 불러올 파일 크기 상한(8MB — 일괄 검토 본문까지 담기 때문)
 WORKFILE_MIME = "application/json"
 WORKFILE_NAME = "생기부도우미_작업파일.json"
 
@@ -70,6 +76,31 @@ BATCH_STR_FIELDS = {
     "error": 500,
     "polish_note": 500,
 }
+# 화면 문구(st.error·caption)에 그대로 쓰이는 짧은 값 — 마크다운 링크·이미지 기호를 뺀다.
+BATCH_MSG_FIELDS = ("error", "polish_note")
+
+# ── v2: 검토 결과 · 품질 진단 · 오탈자 · 일괄 초안 생성 맥락 ──
+MAX_FINDINGS = 300  # 결과 1건의 검출 수
+MAX_FINDING_KEYS = 24
+MAX_FIELD = 2_000  # 검출 항목 문자열 1개
+MAX_SPANS = 50
+MAX_SEGMENTS = 40
+MAX_QUALITY_SCORES = 10
+MAX_QUALITY_ITEMS = 10
+MAX_PROOF_ITEMS = 300
+MAX_STYLE_EXAMPLES = 10
+MAX_INT = 10_000_000
+_FKEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_HEX_SIG_RE = re.compile(r"^[0-9a-f]{16,128}$")
+BATCH_REVIEW_STR_FIELDS = {
+    "text": MAX_TEXT,
+    "revised": MAX_TEXT,
+    "major": MAX_SHORT,
+    "row_major": MAX_SHORT,
+}
+BATCH_REVIEW_MSG_FIELDS = ("error", "ai_error", "revised_error", "quality_error", "proofread_error", "length_note")
+# 저장 크기가 상한을 넘으면 이 순서로 무거운 구역을 뺀다(불러올 수 없는 파일을 만들지 않게).
+OPTIONAL_HEAVY = ("batch_review", "batch_drafts_ctx")
 
 # 어떤 경우에도 내보내지 않는 키 (허용 목록 방식이라 원래 들어갈 수 없지만, 테스트·문서용 명시)
 FORBIDDEN_KEYS = frozenset(
@@ -137,6 +168,281 @@ def _clean_int(value, lo: int, hi: int):
     return value if lo <= value <= hi else None
 
 
+_MSG_BAD_RE = re.compile(r"[\[\]<>!`|*_#~$\\]")
+
+
+def clean_msg(value, limit: int = 500) -> str:
+    """화면 문구(오류·안내)로 쓰이는 값: 한 줄, 마크다운 링크·이미지·HTML 기호 제거, URL 무력화."""
+    s = clean_str(value, limit * 2).replace("\n", " ")
+    s = _MSG_BAD_RE.sub("", s).replace("://", ": //")
+    s = re.sub(r"(?i)\bwww\.", "www ", s)
+    return s.strip()[:limit]
+
+
+def _clean_num(value, lo: float = 0.0, hi: float = 100.0):
+    """유한한 숫자(int/float)만 범위 안에서. bool·NaN·문자열은 None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    v = float(value)
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    return value if lo <= v <= hi else None
+
+
+# ──────────────────────────────────────────────
+# v2: 검토 결과 · 품질 · 오탈자 · 일괄 초안 맥락 정규화
+# ──────────────────────────────────────────────
+def _norm_spans(raw, text_len: int) -> list[list[int]]:
+    out: list[list[int]] = []
+    if not isinstance(raw, list):
+        return out
+    for sp in raw[: MAX_SPANS * 4]:
+        if not isinstance(sp, (list, tuple)) or len(sp) != 2:
+            continue
+        s = _clean_int(sp[0], 0, text_len)
+        e = _clean_int(sp[1], 0, text_len)
+        if s is None or e is None or e < s:
+            continue
+        out.append([s, e])
+        if len(out) >= MAX_SPANS:
+            break
+    return out
+
+
+def _norm_finding(raw, text_len: int) -> dict | None:
+    """검출 항목 1개: 키는 소문자 식별자만, 값은 문자열·bool·유한 숫자·위치 목록만(길이 상한)."""
+    if not isinstance(raw, dict):
+        return None
+    word = clean_str(raw.get("word"), MAX_FIELD).strip()
+    if not word:
+        return None
+    out: dict = {"word": word}
+    for k, v in raw.items():
+        if len(out) >= MAX_FINDING_KEYS:
+            break
+        if k == "word" or not isinstance(k, str) or not _FKEY_RE.match(k) or k in FORBIDDEN_KEYS:
+            continue
+        if k == "spans":
+            spans = _norm_spans(v, text_len)
+            if spans:
+                out[k] = spans
+        elif k in ("start", "end"):
+            n = _clean_int(v, 0, text_len)
+            if n is not None:
+                out[k] = n
+        elif k == "subject":
+            out[k] = clean_msg(v, MAX_SHORT)
+        elif isinstance(v, bool):
+            out[k] = v
+        elif isinstance(v, str):
+            out[k] = clean_str(v, MAX_FIELD)
+        elif isinstance(v, (int, float)):
+            n = _clean_num(v, -MAX_INT, MAX_INT)
+            if n is not None:
+                out[k] = n
+    # 화면·표가 기대하는 기본 열(없으면 빈 값) — 형식이 다르면 기본값으로 바꾼다.
+    for k in ("reason", "basis", "suggestion_1", "suggestion_2"):
+        if not isinstance(out.get(k), str):
+            out[k] = ""
+    if not isinstance(out.get("severity"), str) or not out["severity"].strip():
+        out["severity"] = "위반"
+    return out
+
+
+def _norm_findings(raw, text: str) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    n = len(text or "")
+    out = []
+    for f in raw[: MAX_FINDINGS * 2]:
+        g = _norm_finding(f, n)
+        if g is not None:
+            out.append(g)
+        if len(out) >= MAX_FINDINGS:
+            break
+    return out
+
+
+def _norm_segments(raw) -> list[list[str]]:
+    """과목 구간 [[과목명, 본문], ...] (과목명은 화면 라벨에 쓰이므로 기호 제거)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[list[str]] = []
+    for seg in raw[:MAX_SEGMENTS]:
+        if isinstance(seg, (list, tuple)) and len(seg) == 2 and isinstance(seg[1], str):
+            out.append([clean_msg(seg[0], MAX_SHORT), clean_str(seg[1])])
+    return out
+
+
+def normalize_quality(raw) -> dict | None:
+    """품질 진단 {scores:[{criterion, score(1~5), comment}], overall, improvements:[...]} 또는 None."""
+    if not isinstance(raw, dict):
+        return None
+    scores = []
+    for s in (raw.get("scores") if isinstance(raw.get("scores"), list) else [])[: MAX_QUALITY_SCORES * 2]:
+        if not isinstance(s, dict):
+            continue
+        sc = _clean_num(s.get("score"), 0, 5)
+        if sc is None:
+            continue
+        scores.append(
+            {
+                "criterion": clean_str(s.get("criterion"), 100).strip(),
+                "score": sc,
+                "comment": clean_str(s.get("comment"), MAX_FIELD),
+            }
+        )
+        if len(scores) >= MAX_QUALITY_SCORES:
+            break
+    imps = raw.get("improvements") if isinstance(raw.get("improvements"), list) else []
+    improvements = [clean_str(x, MAX_FIELD) for x in imps[:MAX_QUALITY_ITEMS] if isinstance(x, str)]
+    out = {
+        "scores": scores,
+        "overall": clean_str(raw.get("overall"), MAX_FIELD),
+        "improvements": [x for x in improvements if x.strip()],
+    }
+    if not (out["scores"] or out["overall"].strip() or out["improvements"]):
+        return None
+    return out
+
+
+def normalize_proofread(raw) -> list[dict] | None:
+    """오탈자 목록 [{wrong, correct, reason, context}] 또는 None(검사 안 함)."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for it in raw[: MAX_PROOF_ITEMS * 2]:
+        if not isinstance(it, dict):
+            continue
+        row = {k: clean_str(it.get(k), MAX_FIELD) for k in ("wrong", "correct", "reason", "context")}
+        if row["wrong"].strip():
+            out.append(row)
+        if len(out) >= MAX_PROOF_ITEMS:
+            break
+    return out
+
+
+def normalize_review_result(raw) -> dict | None:
+    """단일 검토 결과 {text, findings, segments, ai_ok, [ai_error], [ai_failed_subjects]} 또는 None."""
+    if not isinstance(raw, dict):
+        return None
+    text = clean_str(raw.get("text"))
+    if not text.strip():
+        return None
+    out: dict = {
+        "text": text,
+        "findings": _norm_findings(raw.get("findings"), text),
+        "segments": _norm_segments(raw.get("segments")),
+        "ai_ok": raw.get("ai_ok") if isinstance(raw.get("ai_ok"), bool) else True,
+    }
+    if isinstance(raw.get("ai_error"), str) and raw["ai_error"].strip():
+        out["ai_error"] = clean_msg(raw["ai_error"])
+    subs = raw.get("ai_failed_subjects")
+    if isinstance(subs, list):
+        subs = [clean_msg(s, MAX_SHORT) for s in subs[:MAX_SEGMENTS] if isinstance(s, str)]
+        if subs:
+            out["ai_failed_subjects"] = subs
+    return out
+
+
+def _norm_batch_review(raw) -> list[dict]:
+    """일괄 검토 결과 목록(학생별 본문·검출·수정본·품질·오탈자·오류)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for item in raw[:MAX_BATCH]:
+        if not isinstance(item, dict):
+            continue
+        name = clean_name(item.get("name"))
+        if not name:
+            continue
+        row: dict = {"name": name}
+        for k, lim in BATCH_REVIEW_STR_FIELDS.items():
+            row[k] = clean_str(item.get(k), lim)
+        for k in BATCH_REVIEW_MSG_FIELDS:
+            v = clean_msg(item.get(k))
+            if v or k == "error":
+                row[k] = v
+        row["findings"] = _norm_findings(item.get("findings"), row["text"])
+        segs = _norm_segments(item.get("segments"))
+        if segs:
+            row["segments"] = segs
+        row["ai_ok"] = item.get("ai_ok") if isinstance(item.get("ai_ok"), bool) else True
+        q = normalize_quality(item.get("quality"))
+        if q is not None:
+            row["quality"] = q
+        pr = normalize_proofread(item.get("proofread"))
+        if pr is not None:
+            row["proofread"] = pr
+        if not row["revised"]:
+            row.pop("revised")
+        out.append(row)
+    return out
+
+
+def normalize_draft_ctx(raw, n_batch: int | None = None) -> dict | None:
+    """일괄 초안 생성 맥락('실패만 다시 시도'용) 또는 None.
+
+    inputs는 [이름, 자기평가 원문, 읽기 오류, 학생별 진로] 4칸 목록. 학생 자료는 교사 PC의 작업 파일에만
+    평문으로 남고, 다시 보낼 때는 지금 세션의 마스킹 맵으로 다시 가린다(외부 전송은 항상 마스킹).
+    n_batch가 주어지면 학생 수가 같을 때만 받는다(어긋나면 재시도 대상이 틀어진다).
+    """
+    if not isinstance(raw, dict):
+        return None
+    inputs_raw = raw.get("inputs")
+    if not isinstance(inputs_raw, list) or not inputs_raw or len(inputs_raw) > MAX_BATCH:
+        return None
+    inputs: list[tuple[str, str, str, str]] = []
+    for e in inputs_raw:
+        if not isinstance(e, (list, tuple)) or len(e) != 4:
+            return None
+        if not all(isinstance(x, str) for x in e):
+            return None
+        name = clean_name(e[0])
+        if not name:
+            return None
+        inputs.append((name, clean_str(e[1]), clean_msg(e[2]), clean_str(e[3], MAX_SHORT)))
+    n = len(inputs)
+    if n_batch is not None and n != n_batch:
+        return None
+
+    def _str_list(key: str, limit: int) -> list[str]:
+        vals = raw.get(key) if isinstance(raw.get(key), list) else []
+        vals = [clean_str(v, limit) if isinstance(v, str) else "" for v in vals[:n]]
+        return vals + [""] * (n - len(vals))
+
+    styles = raw.get("style_examples") if isinstance(raw.get("style_examples"), list) else []
+    target = _clean_int(raw.get("target_len"), 50, 5000)
+    limit = _clean_int(raw.get("limit"), 0, 10_000)
+    ctx: dict = {
+        "inputs": inputs,
+        "notes": _str_list("notes", MAX_TEXT),
+        "prev_years": _str_list("prev_years", MAX_TEXT),
+        "performance": clean_str(raw.get("performance")),
+        "subject": clean_str(raw.get("subject"), 200),
+        "major": clean_str(raw.get("major"), MAX_SHORT),
+        "style_examples": [clean_str(s) for s in styles[:MAX_STYLE_EXAMPLES] if isinstance(s, str)],
+        "target_len": target if target is not None else 500,
+        "category": clean_str(raw.get("category"), 40).strip() or "세특",
+        "limit": limit if limit is not None else 0,
+        "auto_polish": raw.get("auto_polish") if isinstance(raw.get("auto_polish"), bool) else True,
+        "eval_cols": None,
+    }
+    cols = raw.get("eval_cols")
+    if isinstance(cols, dict) and isinstance(cols.get("sig"), str) and _HEX_SIG_RE.match(cols["sig"]):
+        name_col = cols.get("name_col")
+        content = cols.get("content_cols") if isinstance(cols.get("content_cols"), list) else []
+        notes_col = cols.get("notes_col")
+        if isinstance(name_col, str) and all(isinstance(c, str) for c in content):
+            ctx["eval_cols"] = {
+                "sig": cols["sig"],
+                "name_col": clean_str(name_col, 200),
+                "content_cols": [clean_str(c, 200) for c in content[:50]],
+                "notes_col": clean_str(notes_col, 200) if isinstance(notes_col, str) else None,
+            }
+    return ctx
+
+
 # ──────────────────────────────────────────────
 # 학교 프리셋
 # ──────────────────────────────────────────────
@@ -181,9 +487,17 @@ def _norm_batch(raw) -> list[dict]:
         if not isinstance(item, dict):
             continue
         row = {k: clean_str(item.get(k), lim) for k, lim in BATCH_STR_FIELDS.items()}
+        for k in BATCH_MSG_FIELDS:
+            row[k] = clean_msg(item.get(k), BATCH_STR_FIELDS[k])
         row["name"] = clean_name(item.get("name"))
         if not row["name"]:
             continue
+        q = normalize_quality(item.get("quality"))
+        if q is not None:
+            row["quality"] = q
+        pr = normalize_proofread(item.get("proofread"))
+        if pr is not None:
+            row["proofread"] = pr
         out.append(row)
     return out
 
@@ -221,18 +535,41 @@ def normalize_snapshot(raw) -> dict:
     inputs = {k: clean_str(inputs_raw[k], lim) for k, lim in INPUT_STR_KEYS.items() if isinstance(inputs_raw.get(k), str)}
     results = {k: clean_str(results_raw[k], lim) for k, lim in RESULT_STR_KEYS.items() if isinstance(results_raw.get(k), str)}
 
+    batch_drafts = _norm_batch(raw.get("batch_drafts"))
+    review_raw = raw.get("review") if isinstance(raw.get("review"), dict) else {}
+    review = {
+        "result": normalize_review_result(review_raw.get("result")),
+        "revised_text": clean_str(review_raw.get("revised_text")),
+        "quality": normalize_quality(review_raw.get("quality")),
+    }
     return {
         "settings": settings,
         "preset": normalize_preset(raw.get("preset")),
         "inputs": inputs,
         "results": results,
         "activity": _norm_act(raw.get("activity")),
-        "batch_drafts": _norm_batch(raw.get("batch_drafts")),
+        "batch_drafts": batch_drafts,
+        # 생성 맥락은 일괄 초안과 학생 수가 같을 때만 쓴다(어긋나면 '실패만 다시 시도' 대상이 틀어짐).
+        "batch_drafts_ctx": (
+            normalize_draft_ctx(raw.get("batch_drafts_ctx"), len(batch_drafts)) if batch_drafts else None
+        ),
+        "review": review,
+        "batch_review": _norm_batch_review(raw.get("batch_review")),
     }
 
 
-def build_workfile(snapshot, *, now: datetime | None = None) -> bytes:
-    """스냅샷(허용 키만 사용) → 작업 파일 JSON bytes(UTF-8)."""
+def _dump(doc: dict) -> bytes:
+    return json.dumps(doc, ensure_ascii=False, indent=1).encode("utf-8")
+
+
+def build_workfile(
+    snapshot, *, now: datetime | None = None, max_bytes: int = WORKFILE_MAX_BYTES
+) -> bytes:
+    """스냅샷(허용 키만 사용) → 작업 파일 JSON bytes(UTF-8).
+
+    결과가 max_bytes를 넘으면(다시 불러올 수 없는 파일이 되므로) 일괄 검토 결과 → 일괄 초안 생성
+    맥락 순으로 빼고, 뺀 구역 이름을 'omitted'에 적는다.
+    """
     body = normalize_snapshot(snapshot)
     doc = {
         "format": WORKFILE_FORMAT,
@@ -241,7 +578,16 @@ def build_workfile(snapshot, *, now: datetime | None = None) -> bytes:
         "notice": "학생 개인정보가 들어 있는 파일입니다. 사용 후 삭제하세요.",
         **body,
     }
-    return json.dumps(doc, ensure_ascii=False, indent=1).encode("utf-8")
+    data = _dump(doc)
+    omitted: list[str] = []
+    for key in OPTIONAL_HEAVY:
+        if len(data) <= max_bytes:
+            break
+        doc[key] = [] if key == "batch_review" else None
+        omitted.append(key)
+        doc["omitted"] = omitted
+        data = _dump(doc)
+    return data
 
 
 def _reject_constant(name):
@@ -279,8 +625,14 @@ def parse_workfile(data, max_bytes: int = WORKFILE_MAX_BYTES) -> dict:
         raise WorkfileError("작업 파일 버전 정보가 없습니다.")
     if ver > WORKFILE_VERSION or ver < 1:
         raise WorkfileError(f"지원하지 않는 작업 파일 버전입니다({ver}).")
+    if ver < 2:
+        # v1에는 검토 결과·생성 맥락이 없다. 같은 이름의 키가 섞여 있어도 쓰지 않는다.
+        doc = {k: v for k, v in doc.items() if k not in ("review", "batch_review", "batch_drafts_ctx")}
     out = normalize_snapshot(doc)
     out["saved_at"] = clean_str(doc.get("saved_at"), 40)
+    out["version"] = ver
+    omitted = doc.get("omitted") if isinstance(doc.get("omitted"), list) else []
+    out["omitted"] = [k for k in OPTIONAL_HEAVY if k in omitted]
     return out
 
 
@@ -299,6 +651,14 @@ def snapshot_summary(snap) -> str:
     n_batch = len(snap.get("batch_drafts") or [])
     if n_batch:
         parts.append(f"일괄 초안 {n_batch}명")
+    review = snap.get("review") or {}
+    if review.get("result"):
+        parts.append(f"검토 결과(검출 {len(review['result'].get('findings') or [])}건)")
+    if str(review.get("revised_text") or "").strip():
+        parts.append("수정본")
+    n_br = len(snap.get("batch_review") or [])
+    if n_br:
+        parts.append(f"일괄 검토 {n_br}명")
     p = snap.get("preset") or {}
     if p.get("school_names") or p.get("banned_words") or p.get("target_len"):
         parts.append("학교 프리셋")

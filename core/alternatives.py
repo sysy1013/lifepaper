@@ -4,7 +4,9 @@
 - flagged_sentences: 검출 결과(findings)가 들어 있는 원문 문장 목록(문장마다 검출어·사유 묶음)
 - normalize_alternatives: 모델 JSON 응답 → 대안 문자열 목록(최대 2개, 길이 상한)
 - compliant_alternatives: 규칙 검사(금칙어 포함)를 통과하고 검출어가 남지 않은 대안만
-- estimate_alt_cost_usd: 대안 1회 호출의 대략적 비용 상한(USD) — 화면 안내용
+- estimate_alt_cost_usd: 대안 1회 호출 비용 추정(USD, 호출 전) — 이전 호출의 실제 토큰 사용량이 있으면
+  그 평균으로, 없으면 글자 수 기반 상한으로
+- observed_row / actual_cost_usd: 호출 뒤 usage_metadata(capture_usage)로 실제 토큰·비용
 """
 
 from __future__ import annotations
@@ -102,19 +104,75 @@ _SYS_TOKENS = 1_200
 _OUT_BASE_TOKENS = 1_500
 
 
-def estimate_alt_cost_usd(model: str, sentence_chars: int, *, on: str | None = None) -> float:
-    """대안 제안 1회 호출 비용의 대략적 상한(USD). 가격표에 없는 모델은 0."""
+OBSERVED_KEEP = 10  # 실제 사용량 기록은 최근 10회만
+
+
+def _price_for(model: str, on: str | None):
     from core.gemini import MODEL_PRICES, POST_PROMO_PRICES, PRICE_PROMO_END
 
     import datetime as _dt
 
     day = on or _dt.date.today().isoformat()
-    price = (POST_PROMO_PRICES.get(model) if day > PRICE_PROMO_END else None) or MODEL_PRICES.get(
+    return (POST_PROMO_PRICES.get(model) if day > PRICE_PROMO_END else None) or MODEL_PRICES.get(
         model or ""
     )
+
+
+def _num(v) -> int:
+    if isinstance(v, bool):
+        return 0
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def estimate_alt_cost_usd(
+    model: str, sentence_chars: int, *, on: str | None = None, observed=None
+) -> float:
+    """대안 제안 1회 호출 비용 추정(USD, 호출 전 안내용). 가격표에 없는 모델은 0.
+
+    observed(이전 대안 호출의 실제 사용량 [{input_tokens, output_tokens, chars}])가 있으면 그 평균
+    토큰 수를 쓰고 문장 길이 차이만큼 보정한다. 없으면 글자 수 기반의 넉넉한 상한을 쓴다.
+    """
+    price = _price_for(model, on)
     if not price:
         return 0.0
     n = max(0, int(sentence_chars or 0))
-    in_tok = _SYS_TOKENS + n * 2
-    out_tok = _OUT_BASE_TOKENS + n * 4
+    rows = [r for r in (observed or []) if isinstance(r, dict) and _num(r.get("input_tokens"))]
+    if rows:
+        k = len(rows)
+        avg_in = sum(_num(r.get("input_tokens")) for r in rows) / k
+        avg_out = sum(_num(r.get("output_tokens")) for r in rows) / k
+        avg_chars = sum(_num(r.get("chars")) for r in rows) / k
+        in_tok = max(0.0, avg_in + (n - avg_chars) * 2)
+        out_tok = max(0.0, avg_out + (n - avg_chars) * 2)
+    else:
+        in_tok = _SYS_TOKENS + n * 2
+        out_tok = _OUT_BASE_TOKENS + n * 4
     return round((in_tok * price[0] + out_tok * price[1]) / 1_000_000, 6)
+
+
+def observed_row(usage, sentence_chars: int) -> dict | None:
+    """capture_usage 결과(모델별) → 기록 1건 {input_tokens, output_tokens(사고 포함), chars}. 없으면 None."""
+    from core.gemini import usage_totals
+
+    t = usage_totals(usage)
+    if not t["calls"] or not (t["input_tokens"] or t["output_tokens"] or t["thoughts_tokens"]):
+        return None
+    return {
+        "input_tokens": t["input_tokens"],
+        "output_tokens": t["output_tokens"] + t["thoughts_tokens"],
+        "chars": max(0, int(sentence_chars or 0)),
+    }
+
+
+def actual_cost_usd(usage, *, on: str | None = None) -> tuple[float, dict] | None:
+    """호출 뒤 실제 사용량(모델별, 폴백 모델 포함) → (USD, 합계 토큰). 사용량 정보가 없으면 None."""
+    from core.gemini import estimate_cost, usage_totals
+
+    t = usage_totals(usage)
+    if not t["calls"]:
+        return None
+    est = estimate_cost(usage, on=on)
+    return float(est["total_usd"]), t

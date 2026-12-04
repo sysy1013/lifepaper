@@ -200,10 +200,16 @@ class LoginLimiter:
 
 
 class GlobalFailureCounter:
-    """프로세스 전체 실패 급증 감지: window_s 안 실패가 threshold 이상이면 모든 시도를 늦춘다.
+    """프로세스 전체 실패 감지 — 잠그지 않고 '늦추기'만 한다(정상 사용자도 언제든 시도 가능).
 
+    1) 급증: window_s(기본 60초) 안 실패가 threshold 이상이면 (초과분+1)×step초(상한 max_penalty).
+    2) 지속: sustain_window_s(기본 15분) 안 실패가 sustain_threshold의 k배를 넘으면 단계 k로 보고
+       지연을 2^k배로 키운다(최소 step초부터, 상한 max_total_penalty). 느리게 계속되는 대입 공격도
+       시도당 비용이 점점 커지지만, 지연은 언제나 상한이 있어 정상 사용자를 막지 않는다.
     개인정보는 담지 않는다(실패 시각만).
     """
+
+    MAX_LEVEL = 6
 
     def __init__(
         self,
@@ -212,17 +218,24 @@ class GlobalFailureCounter:
         step: float = 0.5,
         max_penalty: float = 5.0,
         clock=time.time,
+        *,
+        sustain_window_s: float = 900.0,
+        sustain_threshold: int = 60,
+        max_total_penalty: float = 20.0,
     ):
         self.window_s = window_s
         self.threshold = threshold
         self.step = step
         self.max_penalty = max_penalty
         self.clock = clock
+        self.sustain_window_s = max(float(sustain_window_s), float(window_s))
+        self.sustain_threshold = int(sustain_threshold)
+        self.max_total_penalty = max(float(max_total_penalty), float(max_penalty))
         self._lock = threading.Lock()
         self._times: deque = deque()
 
     def _trim(self, now: float) -> None:
-        while self._times and now - self._times[0] > self.window_s:
+        while self._times and now - self._times[0] > self.sustain_window_s:
             self._times.popleft()
 
     def record(self) -> None:
@@ -234,16 +247,82 @@ class GlobalFailureCounter:
             while len(self._times) > 10_000:
                 self._times.popleft()
 
-    def recent(self) -> int:
+    def _counts(self) -> tuple[int, int]:
+        """(짧은 창 실패 수, 긴 창 실패 수)."""
         with self._lock:
-            self._trim(self.clock())
-            return len(self._times)
+            now = self.clock()
+            self._trim(now)
+            short = 0
+            for t in reversed(self._times):
+                if now - t > self.window_s:
+                    break
+                short += 1
+            return short, len(self._times)
+
+    def recent(self) -> int:
+        return self._counts()[0]
+
+    def level(self) -> int:
+        """지속 실패 단계(0 = 평상시). 화면 안내·테스트용."""
+        if self.sustain_threshold <= 0:
+            return 0
+        return min(self._counts()[1] // self.sustain_threshold, self.MAX_LEVEL)
 
     def penalty(self) -> float:
-        n = self.recent()
-        if n < self.threshold:
-            return 0.0
-        return min((n - self.threshold + 1) * self.step, self.max_penalty)
+        short, long_n = self._counts()
+        base = 0.0
+        if short >= self.threshold:
+            base = min((short - self.threshold + 1) * self.step, self.max_penalty)
+        lvl = min(long_n // self.sustain_threshold, self.MAX_LEVEL) if self.sustain_threshold > 0 else 0
+        if lvl <= 0:
+            return base
+        return min(max(base, self.step) * (2 ** lvl), self.max_total_penalty)
+
+
+AUTH_TOTAL_DELAY_CAP = 30.0  # 세션 지연 + 전체 지연의 합 상한(초) — 어떤 경우에도 이보다 오래 막지 않는다
+
+
+def auth_sleep(seconds: float) -> None:
+    """로그인 지연 대기. 테스트는 이 함수를 바꿔 끼운다(time.sleep 전역 패치 금지 — AppTest 대기 루프)."""
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def attempt_login(
+    password: str,
+    correct: str,
+    state: dict,
+    limiter: LoginLimiter,
+    glob: GlobalFailureCounter | None = None,
+    *,
+    sleeper=None,
+    cap: float = AUTH_TOTAL_DELAY_CAP,
+) -> tuple[str, float]:
+    """암호 1회 시도: 세션 잠금 확인 → (세션 지연 + 전체 지연, 상한 cap) 대기 → 상수 시간 비교.
+
+    반환 (결과, 대기 초): 결과는 'empty' | 'locked' | 'ok' | 'fail'.
+    잠금(세션 max_fails)은 그 세션에만 걸리고, 전체 카운터는 지연만 늘린다(하드 잠금 없음).
+    sleeper가 없으면 이 모듈의 auth_sleep을 호출 시점에 찾아 쓴다(테스트에서 바꿔 끼울 수 있게).
+    """
+    import hmac
+
+    pw = str(password or "")
+    if not pw:
+        return "empty", 0.0
+    if limiter.locked_for(state) > 0:
+        return "locked", 0.0
+    delay = limiter.delay_for(state) + (glob.penalty() if glob is not None else 0.0)
+    delay = max(0.0, min(delay, float(cap)))
+    if delay > 0:
+        (sleeper or globals()["auth_sleep"])(delay)
+    good = str(correct or "")
+    if good and hmac.compare_digest(pw.encode("utf-8"), good.encode("utf-8")):
+        limiter.record_success(state)
+        return "ok", delay
+    limiter.record_failure(state)
+    if glob is not None:
+        glob.record()
+    return "fail", delay
 
 
 # ──────────────────────────────────────────────

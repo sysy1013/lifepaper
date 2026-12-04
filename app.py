@@ -18,10 +18,8 @@
 """
 
 import hashlib
-import hmac
 import io
 import re
-import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -90,6 +88,7 @@ from core.appkit import (
     build_eval_roundtrip,
     draft_retry_indices,
     drafts_to_review_inputs,
+    failed_indices,
     filter_batch_rows,
     merge_mask_words,
     merge_retry_results,
@@ -112,6 +111,7 @@ from core.appkit import (
     GlobalFailureCounter,
     LoginLimiter,
     apply_proofread_items,
+    attempt_login,
     cap_text,
     clear_undo,
     defang_md,
@@ -137,9 +137,12 @@ from core.activities import (
 )
 from core.aitell import ai_tell_report
 from core.alternatives import (
+    OBSERVED_KEEP as ALT_OBSERVED_KEEP,
+    actual_cost_usd,
     compliant_alternatives,
     estimate_alt_cost_usd,
     flagged_sentences,
+    observed_row,
 )
 from core.continuity import (
     cap_prev_year,
@@ -171,6 +174,7 @@ from core.gemini import (
     adjust_length_with_gemini,
     assess_quality_with_gemini,
     auto_polish_text,
+    capture_usage,
     category_for_neis_item,
     polish_natural,
     generate_draft_with_gemini,
@@ -2287,7 +2291,15 @@ AUTH_LIMITER = LoginLimiter(max_fails=8, lockout_s=300.0, base_delay=0.5, max_de
 @st.cache_resource(show_spinner=False)
 def _global_auth_failures() -> GlobalFailureCounter:
     """프로세스 전체 암호 실패 시각 카운터(개인정보 없음). 급증하면 모든 시도를 늦춘다."""
-    return GlobalFailureCounter(window_s=60.0, threshold=20, step=0.5, max_penalty=5.0)
+    return GlobalFailureCounter(
+        window_s=60.0,
+        threshold=20,
+        step=0.5,
+        max_penalty=5.0,
+        sustain_window_s=900.0,
+        sustain_threshold=60,
+        max_total_penalty=20.0,
+    )
 
 
 def auth_required() -> bool:
@@ -2315,21 +2327,18 @@ def _on_password_submit() -> None:
         return
     correct, _ = _read_app_password()
     state = st.session_state.setdefault(AUTH_STATE_KEY, {})
-    if AUTH_LIMITER.locked_for(state) > 0:
-        return
     glob = _global_auth_failures()
-    delay = min(AUTH_LIMITER.delay_for(state) + glob.penalty(), AUTH_LIMITER.max_delay)
-    if delay > 0:
-        time.sleep(delay)
-    # 타이밍 공격 방지를 위해 상수 시간 비교(bytes — 한글 암호도 안전)
-    if correct and hmac.compare_digest(pw.encode("utf-8"), correct.encode("utf-8")):
-        AUTH_LIMITER.record_success(state)
+    # 세션 지연(지수) + 전체 지연(급증·지속 단계) → 상한 대기 → 상수 시간 비교(bytes — 한글 암호도 안전).
+    # 전체 카운터는 늦추기만 하고 잠그지 않는다(세션 잠금은 그 세션에만).
+    outcome, _delay = attempt_login(pw, correct, state, AUTH_LIMITER, glob)
+    if outcome == "ok":
         st.session_state["auth_ok"] = True
         st.session_state.pop(AUTH_MSG_KEY, None)
-        return
-    AUTH_LIMITER.record_failure(state)
-    glob.record()
-    st.session_state[AUTH_MSG_KEY] = "❌ 암호가 올바르지 않습니다."
+    elif outcome == "fail":
+        msg = "❌ 암호가 올바르지 않습니다."
+        if glob.level() > 0:
+            msg += " (전체 실패가 많아 확인이 평소보다 느립니다.)"
+        st.session_state[AUTH_MSG_KEY] = msg
 
 
 def check_password() -> bool:
@@ -2688,10 +2697,20 @@ def collect_workfile_snapshot() -> dict:
                     k: b.get(k)
                     for k in (
                         "name", "draft", "major", "row_major", "notes", "prev_year", "error",
-                        "polish_note",
+                        "polish_note", "quality", "proofread",
                     )
                 }
             )
+    # 생성 맥락(실패만 다시 시도용) — 일괄 초안과 학생 수가 같을 때만 저장한다.
+    ctx = ss.get("batch_drafts_ctx")
+    if isinstance(ctx, dict):
+        ctx = {
+            **ctx,
+            "inputs": [list(x) for x in ctx.get("inputs") or []],
+        }
+    else:
+        ctx = None
+    revised = ss.get("revised_text")
     return {
         "settings": {
             **{k: ss.get(k) for k in WF_SETTING_STR_KEYS},
@@ -2705,6 +2724,13 @@ def collect_workfile_snapshot() -> dict:
         "results": {k: ss.get(k) for k in WF_RESULT_KEYS},
         "activity": {k: ss.get(k) for k in allowed_act if isinstance(ss.get(k), str)},
         "batch_drafts": batch,
+        "batch_drafts_ctx": ctx,
+        "review": {
+            "result": ss.get("review_result"),
+            "revised_text": revised if isinstance(revised, str) else "",
+            "quality": ss.get("quality_review"),
+        },
+        "batch_review": [dict(b) for b in ss.get("batch_review") or [] if isinstance(b, dict)],
     }
 
 
@@ -2767,6 +2793,37 @@ def _apply_workfile(snap: dict) -> None:
     batch = snap.get("batch_drafts") or []
     if batch:
         ss["batch_drafts"] = [dict(b) for b in batch]
+        ctx = snap.get("batch_drafts_ctx")
+        if isinstance(ctx, dict) and len(ctx.get("inputs") or []) == len(batch):
+            ss["batch_drafts_ctx"] = {**ctx, "inputs": [tuple(x) for x in ctx["inputs"]]}
+
+    # v2: 검토 결과·수정본·품질 진단·일괄 검토 — AI를 다시 부르지 않고 그대로 보여 준다.
+    review = snap.get("review") or {}
+    result = review.get("result")
+    if isinstance(result, dict) and str(result.get("text") or "").strip():
+        ss["review_result"] = {
+            **result,
+            "segments": [tuple(s) for s in result.get("segments") or []],
+            "findings": [dict(f) for f in result.get("findings") or []],
+        }
+        if str(review.get("revised_text") or "").strip():
+            ss["revised_text"] = review["revised_text"]
+        if isinstance(review.get("quality"), dict):
+            ss["quality_review"] = review["quality"]
+    for k in ("revised_edit", "revised_edit__src"):
+        ss.pop(k, None)
+    br = snap.get("batch_review") or []
+    if br:
+        ss["batch_review"] = [
+            {
+                **b,
+                "findings": [dict(f) for f in b.get("findings") or []],
+                **({"segments": [tuple(s) for s in b["segments"]]} if b.get("segments") else {}),
+            }
+            for b in br
+        ]
+        for k in [k for k in ss.keys() if isinstance(k, str) and k.startswith("batch_revised_")]:
+            ss.pop(k, None)
 
 
 def _import_workfile() -> None:
@@ -2787,9 +2844,14 @@ def _import_workfile() -> None:
         return
     _apply_workfile(snap)
     when = f" (저장 {snap['saved_at']})" if snap.get("saved_at") else ""
+    extra = ""
+    omitted = snap.get("omitted") or []
+    if omitted:
+        names = {"batch_review": "일괄 검토 결과", "batch_drafts_ctx": "일괄 초안 생성 맥락"}
+        extra = " 파일 크기 제한으로 저장 때 빠진 항목: " + ", ".join(names.get(k, k) for k in omitted) + "."
     st.session_state[WORKFILE_MSG_KEY] = (
         "ok",
-        f"✅ 작업 파일을 복원했습니다{when}: {snapshot_summary(snap)}. "
+        f"✅ 작업 파일을 복원했습니다{when}: {snapshot_summary(snap)}.{extra} "
         "확인이 끝나면 내려받은 파일은 지워 주세요.",
     )
 
@@ -2806,7 +2868,8 @@ def render_workfile_panel() -> None:
             mime=WORKFILE_MIME,
             key="workfile_download",
             width="stretch",
-            help="입력·초안·관찰 메모·설정·학교 프리셋을 JSON 파일 하나로 저장합니다. "
+            help="입력·초안·관찰 메모·검토 결과·수정본·품질 진단·설정·학교 프리셋을 JSON 파일 하나로 "
+            "저장합니다(불러오면 AI를 다시 부르지 않고 그대로 보입니다). "
             "다음에 이 파일을 올리면 이어서 작업할 수 있습니다.",
         )
         st.file_uploader(
@@ -3037,6 +3100,25 @@ with st.sidebar:
             f"⚠️ 이번 세션 AI 호출 {AI_METER.n}/{AI_METER.cap}회 — 한도에 가까워지고 있습니다. "
             "한도에 닿으면 AI 기능이 멈춥니다."
         )
+
+
+# 작업 파일 패널은 한 실행에 한 번만 그린다: 보통은 스크립트 맨 끝(이번 실행 결과까지 담기 위해),
+# 중간에 실행을 멈추는 경우(stop_run)에는 멈추기 직전에 그린다 — st.stop() 뒤에는 그릴 수 없다.
+_WORKFILE_STATE = {"done": False}
+
+
+def render_workfile_once() -> None:
+    if _WORKFILE_STATE["done"]:
+        return
+    _WORKFILE_STATE["done"] = True
+    with _WORKFILE_BOX:
+        render_workfile_panel()
+
+
+def stop_run() -> None:
+    """st.stop() 대신 쓴다(사이드바 이후): 작업 파일 패널을 먼저 그리고 실행을 멈춘다."""
+    render_workfile_once()
+    st.stop()
 
 
 # ── 생기부 항목 · 분량 기준 (모드 화면에서 그린다) ──
@@ -4277,11 +4359,37 @@ def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
     return job
 
 
+RERUN_ALL_DRAFTS_LABEL = "🔄 전체 다시 만들기"
+RERUN_ALL_DRAFTS_KEY = "_rerun_all_drafts"
+
+
+def _queue_rerun_all_drafts() -> None:
+    """on_click: 다음 실행에서 '초안 생성'을 누른 것처럼 처리한다(전송 게이트는 그대로 확인)."""
+    st.session_state[RERUN_ALL_DRAFTS_KEY] = True
+
+
 def render_draft_retry(batch: list[dict]) -> None:
     """일괄 초안: 실패한 학생만 다시 생성한다(성공 초안·품질·오탈자 결과는 그대로)."""
     ctx = st.session_state.get("batch_drafts_ctx") or {}
     inputs = list(ctx.get("inputs") or [])
     if len(inputs) != len(batch):
+        # 생성 맥락(자기평가 원문 등)이 없으면(예: v1 작업 파일 복원) 실패한 학생만 다시 만들 수 없다.
+        # 조용히 숨기지 않고 이유와 '전체 다시 만들기'를 보여 준다.
+        n_failed = len(failed_indices(batch))
+        if n_failed:
+            st.info(
+                f"ℹ️ 실패한 {n_failed}명만 다시 만들 수 없습니다 — 이 결과에는 원래 생성 입력"
+                "(자기평가서 원문 등)이 함께 저장되어 있지 않습니다(이전 형식 작업 파일 등). "
+                "자기평가서 파일이나 엑셀을 위에 다시 올린 뒤 아래 버튼으로 전체를 다시 만드세요. "
+                "성공한 초안도 새로 만들어집니다."
+            )
+            st.button(
+                RERUN_ALL_DRAFTS_LABEL,
+                key="rerun_all_drafts",
+                width="stretch",
+                on_click=_queue_rerun_all_drafts,
+                help="지금 화면의 입력(수행평가·자기평가서)으로 '초안 생성'을 다시 누른 것과 같습니다.",
+            )
         return
     idxs = draft_retry_indices(batch, inputs)
     if not idxs:
@@ -4428,6 +4536,7 @@ def _queue_draft_review(ack: bool) -> None:
 ALT_STORE_KEY = "_sentence_alts"
 ALT_STORE_MAX = 60
 ALT_BUTTON_LABEL = "💡 대안 받기"
+ALT_USAGE_KEY = "_alt_usage"  # 이번 세션 대안 호출의 실제 토큰 사용량(최근 ALT_OBSERVED_KEEP회)
 
 
 def render_sentence_alternatives(
@@ -4454,10 +4563,16 @@ def render_sentence_alternatives(
         alt_map, _ = masked_ctx(texts + [text], base=base)
         ok = render_risk_gate(texts, f"risk_ack_alt_{key}", alt_map)
         longest = max(len(it["sentence"]) for it in items)
-        cost = estimate_alt_cost_usd(AI_MODEL, longest)
-        cost_txt = f"약 ${cost:.4f} 이하(추정)" if cost else "가격 정보 없음"
+        observed = [r for r in st.session_state.get(ALT_USAGE_KEY) or [] if isinstance(r, dict)]
+        cost = estimate_alt_cost_usd(AI_MODEL, longest, observed=observed)
+        if not cost:
+            cost_txt = "가격 정보 없음"
+        elif observed:
+            cost_txt = f"약 ${cost:.4f} (이번 세션 실제 사용량 {len(observed)}회 평균 기준)"
+        else:
+            cost_txt = f"약 ${cost:.4f} 이하(글자 수 기준 상한 추정)"
         st.caption(
-            f"💰 1회 예상 비용 {cost_txt} · 이번 세션 AI 호출 {AI_METER.n}/{AI_METER.cap}회"
+            f"💰 1회 예상 비용(호출 전) {cost_txt} · 이번 세션 AI 호출 {AI_METER.n}/{AI_METER.cap}회"
         )
         store = st.session_state.setdefault(ALT_STORE_KEY, {})
         for i, it in enumerate(items):
@@ -4478,20 +4593,36 @@ def render_sentence_alternatives(
                         {"word": w, "reason": r}
                         for w, r in zip(it["words"], it["reasons"] + [""] * len(it["words"]))
                     ]
+                    usage: dict = {}
                     try:
                         with st.spinner(f"대안 문장 만드는 중… ({AI_MODEL})"):
-                            alts = suggest_sentence_alternatives(
-                                apply_mask(it["sentence"], alt_map),
-                                mask_findings(problems, alt_map),
-                                apply_mask(major, alt_map),
-                                api_key,
-                            )
+                            # 이 호출의 실제 토큰 사용량(usage_metadata)만 따로 모은다.
+                            with capture_usage() as usage:
+                                alts = suggest_sentence_alternatives(
+                                    apply_mask(it["sentence"], alt_map),
+                                    mask_findings(problems, alt_map),
+                                    apply_mask(major, alt_map),
+                                    api_key,
+                                )
                         alts = [remove_mask(a, alt_map) for a in alts or []]
                         good = compliant_alternatives(alts, it["words"], custom_words)
                         res = {"alts": good, "dropped": len(alts) - len(good), "error": ""}
                         note_ai_ok()
                     except Exception as e:
                         res = {"alts": [], "dropped": 0, "error": safe_error(e)}
+                    actual = actual_cost_usd(usage)
+                    if actual is not None:
+                        usd, tot = actual
+                        res["actual"] = {
+                            "usd": usd,
+                            "input_tokens": tot["input_tokens"],
+                            "output_tokens": tot["output_tokens"] + tot["thoughts_tokens"],
+                        }
+                        row = observed_row(usage, len(it["sentence"]))
+                        if row:
+                            hist = st.session_state.setdefault(ALT_USAGE_KEY, [])
+                            hist.append(row)
+                            del hist[:-ALT_OBSERVED_KEEP]
                     if len(store) >= ALT_STORE_MAX:
                         store.clear()
                     store[sig] = res
@@ -4504,6 +4635,12 @@ def render_sentence_alternatives(
                     st.caption("기본 검사를 통과한 대안이 없습니다 — 문장을 직접 고쳐 주세요.")
                 if res.get("dropped"):
                     st.caption(f"ℹ️ 금지 표현이 남은 대안 {res['dropped']}개는 뺐습니다.")
+                act = res.get("actual")
+                if isinstance(act, dict):
+                    st.caption(
+                        f"🧾 실제 사용량(호출 후): 입력 {int(act['input_tokens']):,} · 출력 "
+                        f"{int(act['output_tokens']):,} 토큰 · 약 ${float(act['usd']):.4f}"
+                    )
 
 
 # ── 모드 선택 ──
@@ -4738,19 +4875,19 @@ if mode == MODE_REVIEW:
 
         if roster_mixed:
             st.error("❌ 명렬표는 단독으로 업로드해 주세요. 명렬표만 남기고 다시 실행해 주세요.")
-            st.stop()
+            stop_run()
 
         if is_roster:
             # ── 명렬표(반 전체) 일괄 검토 ──
             if roster_df is None or roster_df.empty:
                 st.warning("⚠️ 명렬표에서 읽을 데이터가 없습니다.")
-                st.stop()
+                stop_run()
             entries = roster_entries_cached(
                 roster_df, roster_name_col, roster_text_col, roster_major_col
             )
             if not entries:
                 st.warning("⚠️ 이름·내용이 모두 채워진 행이 없습니다. 열 선택을 확인해 주세요.")
-                st.stop()
+                stop_run()
 
             reset_review_state()
 
@@ -4800,7 +4937,7 @@ if mode == MODE_REVIEW:
             # ── 단일 검토 ──
             if not input_text.strip():
                 st.warning("⚠️ 심사할 텍스트를 먼저 입력해 주세요.")
-                st.stop()
+                stop_run()
 
             reset_review_state()
 
@@ -5918,15 +6055,26 @@ else:
         width="stretch",
         disabled=not draft_ok,
     )
+    # '전체 다시 만들기'(생성 맥락 없는 일괄 결과)는 같은 전송 게이트를 통과할 때만 생성으로 이어진다.
+    _rerun_all = bool(st.session_state.pop(RERUN_ALL_DRAFTS_KEY, False))
+    if _rerun_all and not gen:
+        if not (len(eval_files) > 1 or is_eval_table):
+            st.warning(
+                "⚠️ 전체를 다시 만들려면 자기평가서 파일(2개 이상)이나 엑셀 자기평가서를 먼저 다시 올려 주세요."
+            )
+        elif draft_ok:
+            gen = True
+        else:
+            st.warning("⚠️ 전송 전 위험 신호 확인이 필요합니다. 확인 후 다시 눌러 주세요.")
     render_action_status(api_key, gate_ok=draft_ok)
 
     if gen:
         if not api_key.strip():
             st.warning(f"⚠️ {AI_OFF_MESSAGE}")
-            st.stop()
+            stop_run()
         if eval_mixed:
             st.error("❌ 엑셀 자기평가서는 단독으로 업로드해 주세요. 엑셀만 남기고 다시 실행해 주세요.")
-            st.stop()
+            stop_run()
         if not major.strip() and len(eval_files) <= 1 and not is_eval_table:
             st.warning("⚠️ 사이드바에 학생의 희망 진로/학과를 입력해 주세요. (자기평가서에 장래희망이 있다면 그대로 진행됩니다)")
         if (
@@ -5938,7 +6086,7 @@ else:
             st.warning(
                 "⚠️ 수행평가 활동 내용·교사 관찰 메모를 입력하거나 자기평가서 파일을 업로드해 주세요."
             )
-            st.stop()
+            stop_run()
 
         # 같은 입력으로 다시 만들면 이전 초안을 되돌리기에 넣고, 입력이 바뀌었으면(다른 학생)
         # 되돌리기 스택을 비운다 — 아래 생성 성공 시 처리.
@@ -5965,16 +6113,16 @@ else:
                 # 엑셀 자기평가서: 표에서 (이름, 자기평가 텍스트, 진로, 관찰 메모) 목록을 만든다.
                 if eval_df is None or eval_df.empty:
                     st.warning("⚠️ 엑셀 자기평가서에서 읽을 데이터가 없습니다.")
-                    st.stop()
+                    stop_run()
                 if not eval_content_cols and not eval_notes_col:
                     st.warning("⚠️ 자기평가 문항 열을 하나 이상 선택해 주세요.")
-                    st.stop()
+                    stop_run()
                 entries = eval_entries_notes_cached(
                     eval_df, eval_name_col, eval_content_cols, eval_major_col, eval_notes_col
                 )
                 if not entries:
                     st.warning("⚠️ 이름·자기평가 내용이 채워진 행이 없습니다. 열 선택을 확인해 주세요.")
-                    st.stop()
+                    stop_run()
                 inputs: list[tuple[str, str, str, str]] = [
                     (name, text, "", entry_row_major)
                     for name, text, entry_row_major, _note in entries
@@ -6611,5 +6759,4 @@ st.caption(
 )
 
 # 사이드바 '작업 파일 저장·불러오기'는 이번 실행에서 만든 결과까지 담도록 마지막에 그린다.
-with _WORKFILE_BOX:
-    render_workfile_panel()
+render_workfile_once()
