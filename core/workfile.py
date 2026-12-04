@@ -11,6 +11,9 @@
   생성 맥락까지 저장한다. 검출 항목은 키 이름(소문자 식별자)·값 타입(문자열·bool·유한 숫자·위치)·
   개수·길이를 모두 제한하고, 화면 문구로 쓰이는 값(오류·과목명)은 마크다운 링크·이미지 기호를 뺀다.
   v1 파일은 그대로 읽는다(새 구역은 빈 값).
+- v2 확장(같은 버전 번호, 없는 키는 빈 값이라 이전 v2 파일도 그대로 읽힘): 단일 검토 오탈자 결과
+  (review.proofread — 구간 번호·본문 서명·항목), 명렬표 원본 표 정보(batch_review_src·batch_drafts_src —
+  파일 해시·열 이름만, 학생 자료 없음), 생성 맥락 저장 여부(context_saved — 교사가 끌 수 있음).
 
 작업 파일에는 학생 자료(이름·자기평가·초안)가 평문으로 들어간다. 서버에는 저장하지 않고
 교사 PC로 내려받기만 하며, 화면에서 '사용 후 삭제'를 안내한다.
@@ -90,6 +93,8 @@ MAX_QUALITY_ITEMS = 10
 MAX_PROOF_ITEMS = 300
 MAX_STYLE_EXAMPLES = 10
 MAX_INT = 10_000_000
+MAX_COL = 200  # 표 열 이름 1개
+MAX_COLS = 50
 _FKEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _HEX_SIG_RE = re.compile(r"^[0-9a-f]{16,128}$")
 BATCH_REVIEW_STR_FIELDS = {
@@ -428,19 +433,73 @@ def normalize_draft_ctx(raw, n_batch: int | None = None) -> dict | None:
         "auto_polish": raw.get("auto_polish") if isinstance(raw.get("auto_polish"), bool) else True,
         "eval_cols": None,
     }
-    cols = raw.get("eval_cols")
-    if isinstance(cols, dict) and isinstance(cols.get("sig"), str) and _HEX_SIG_RE.match(cols["sig"]):
-        name_col = cols.get("name_col")
-        content = cols.get("content_cols") if isinstance(cols.get("content_cols"), list) else []
-        notes_col = cols.get("notes_col")
-        if isinstance(name_col, str) and all(isinstance(c, str) for c in content):
-            ctx["eval_cols"] = {
-                "sig": cols["sig"],
-                "name_col": clean_str(name_col, 200),
-                "content_cols": [clean_str(c, 200) for c in content[:50]],
-                "notes_col": clean_str(notes_col, 200) if isinstance(notes_col, str) else None,
-            }
+    ctx["eval_cols"] = normalize_eval_cols(raw.get("eval_cols"))
     return ctx
+
+
+def normalize_eval_cols(cols) -> dict | None:
+    """자기평가서 엑셀 원본 표 정보(명렬표에 초안 붙이기용): {sig(hex), name_col, content_cols, notes_col}.
+
+    학생 자료는 없다(파일 내용 해시·열 이름만). 형식이 어긋나면 None.
+    """
+    if not (isinstance(cols, dict) and isinstance(cols.get("sig"), str) and _HEX_SIG_RE.match(cols["sig"])):
+        return None
+    name_col = cols.get("name_col")
+    content = cols.get("content_cols") if isinstance(cols.get("content_cols"), list) else []
+    notes_col = cols.get("notes_col")
+    if not isinstance(name_col, str) or not all(isinstance(c, str) for c in content):
+        return None
+    return {
+        "sig": cols["sig"],
+        "name_col": clean_str(name_col, MAX_COL),
+        "content_cols": [clean_str(c, MAX_COL) for c in content[:MAX_COLS]],
+        "notes_col": clean_str(notes_col, MAX_COL) if isinstance(notes_col, str) else None,
+    }
+
+
+def normalize_roster_src(raw) -> dict | None:
+    """명렬표 일괄 검토 원본 표 정보(결과를 원본 표에 붙이기용): {sig(hex), name_col, text_col}.
+
+    학생 자료는 없다(파일 내용 해시·열 이름만). 같은 표를 다시 올렸을 때만 버튼이 다시 보인다.
+    """
+    if not isinstance(raw, dict):
+        return None
+    sig, name_col, text_col = raw.get("sig"), raw.get("name_col"), raw.get("text_col")
+    if not (isinstance(sig, str) and _HEX_SIG_RE.match(sig)):
+        return None
+    if not (isinstance(name_col, str) and isinstance(text_col, str)):
+        return None
+    name_col, text_col = clean_str(name_col, MAX_COL), clean_str(text_col, MAX_COL)
+    if not name_col.strip() or not text_col.strip():
+        return None
+    return {"sig": sig, "name_col": name_col, "text_col": text_col}
+
+
+def normalize_review_proofread(raw) -> list[dict]:
+    """단일 검토 오탈자 결과 [{part, sig, items}].
+
+    part = -1(본문 전체) 또는 과목 구간 번호(0~MAX_SEGMENTS-1), sig = 검사한 본문 서명(hex — 본문이
+    바뀌면 화면에서 숨기는 기준), items = normalize_proofread 결과. 같은 part는 처음 것만.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[int] = set()
+    for e in raw[: (MAX_SEGMENTS + 1) * 2]:
+        if not isinstance(e, dict):
+            continue
+        part = _clean_int(e.get("part"), -1, MAX_SEGMENTS - 1)
+        sig = e.get("sig")
+        items = normalize_proofread(e.get("items"))
+        if part is None or part in seen or items is None:
+            continue
+        if not (isinstance(sig, str) and _HEX_SIG_RE.match(sig)):
+            continue
+        seen.add(part)
+        out.append({"part": part, "sig": sig, "items": items})
+        if len(out) > MAX_SEGMENTS:
+            break
+    return out
 
 
 # ──────────────────────────────────────────────
@@ -537,11 +596,19 @@ def normalize_snapshot(raw) -> dict:
 
     batch_drafts = _norm_batch(raw.get("batch_drafts"))
     review_raw = raw.get("review") if isinstance(raw.get("review"), dict) else {}
+    result = normalize_review_result(review_raw.get("result"))
     review = {
-        "result": normalize_review_result(review_raw.get("result")),
+        "result": result,
         "revised_text": clean_str(review_raw.get("revised_text")),
         "quality": normalize_quality(review_raw.get("quality")),
+        # 오탈자 결과는 검토 결과가 있을 때만(본문 서명으로 화면 표시 여부를 다시 판정한다).
+        "proofread": normalize_review_proofread(review_raw.get("proofread")) if result else [],
     }
+    batch_review = _norm_batch_review(raw.get("batch_review"))
+    ctx_cols = None
+    raw_ctx = raw.get("batch_drafts_ctx")
+    if isinstance(raw_ctx, dict):
+        ctx_cols = normalize_eval_cols(raw_ctx.get("eval_cols"))
     return {
         "settings": settings,
         "preset": normalize_preset(raw.get("preset")),
@@ -553,8 +620,15 @@ def normalize_snapshot(raw) -> dict:
         "batch_drafts_ctx": (
             normalize_draft_ctx(raw.get("batch_drafts_ctx"), len(batch_drafts)) if batch_drafts else None
         ),
+        # 자기평가서 엑셀 원본 표 정보(학생 자료 없음) — 생성 맥락을 저장하지 않아도 남겨
+        # '명렬표에 결과 붙여 내려받기'를 되살린다. 생성 맥락 안의 값이 있으면 그것을 쓴다.
+        "batch_drafts_src": (
+            (normalize_eval_cols(raw.get("batch_drafts_src")) or ctx_cols) if batch_drafts else None
+        ),
         "review": review,
-        "batch_review": _norm_batch_review(raw.get("batch_review")),
+        "batch_review": batch_review,
+        # 명렬표 일괄 검토 원본 표 정보(학생 자료 없음) — 일괄 검토 결과가 있을 때만.
+        "batch_review_src": normalize_roster_src(raw.get("batch_review_src")) if batch_review else None,
     }
 
 
@@ -563,19 +637,28 @@ def _dump(doc: dict) -> bytes:
 
 
 def build_workfile(
-    snapshot, *, now: datetime | None = None, max_bytes: int = WORKFILE_MAX_BYTES
+    snapshot,
+    *,
+    now: datetime | None = None,
+    max_bytes: int = WORKFILE_MAX_BYTES,
+    include_context: bool = True,
 ) -> bytes:
     """스냅샷(허용 키만 사용) → 작업 파일 JSON bytes(UTF-8).
 
+    include_context=False면 일괄 초안 생성 맥락(자기평가서 원문·관찰 메모·작년 기록 등)을 빼고
+    'context_saved': false를 적는다(복원 후 '실패만 다시 시도' 대신 '전체 다시 만들기' 안내).
     결과가 max_bytes를 넘으면(다시 불러올 수 없는 파일이 되므로) 일괄 검토 결과 → 일괄 초안 생성
     맥락 순으로 빼고, 뺀 구역 이름을 'omitted'에 적는다.
     """
     body = normalize_snapshot(snapshot)
+    if not include_context:
+        body["batch_drafts_ctx"] = None
     doc = {
         "format": WORKFILE_FORMAT,
         "version": WORKFILE_VERSION,
         "saved_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M"),
         "notice": "학생 개인정보가 들어 있는 파일입니다. 사용 후 삭제하세요.",
+        "context_saved": bool(include_context),
         **body,
     }
     data = _dump(doc)
@@ -583,7 +666,11 @@ def build_workfile(
     for key in OPTIONAL_HEAVY:
         if len(data) <= max_bytes:
             break
+        if doc.get(key) in (None, []):
+            continue
         doc[key] = [] if key == "batch_review" else None
+        if key == "batch_review":
+            doc["batch_review_src"] = None
         omitted.append(key)
         doc["omitted"] = omitted
         data = _dump(doc)
@@ -627,10 +714,17 @@ def parse_workfile(data, max_bytes: int = WORKFILE_MAX_BYTES) -> dict:
         raise WorkfileError(f"지원하지 않는 작업 파일 버전입니다({ver}).")
     if ver < 2:
         # v1에는 검토 결과·생성 맥락이 없다. 같은 이름의 키가 섞여 있어도 쓰지 않는다.
-        doc = {k: v for k, v in doc.items() if k not in ("review", "batch_review", "batch_drafts_ctx")}
+        doc = {
+            k: v
+            for k, v in doc.items()
+            if k not in ("review", "batch_review", "batch_drafts_ctx", "batch_review_src", "batch_drafts_src")
+        }
     out = normalize_snapshot(doc)
     out["saved_at"] = clean_str(doc.get("saved_at"), 40)
     out["version"] = ver
+    # 저장 때 생성 맥락을 일부러 뺐는지(이전 v2 파일은 키가 없음 → None = 알 수 없음).
+    cs = doc.get("context_saved")
+    out["context_saved"] = cs if isinstance(cs, bool) else None
     omitted = doc.get("omitted") if isinstance(doc.get("omitted"), list) else []
     out["omitted"] = [k for k in OPTIONAL_HEAVY if k in omitted]
     return out
@@ -656,6 +750,9 @@ def snapshot_summary(snap) -> str:
         parts.append(f"검토 결과(검출 {len(review['result'].get('findings') or [])}건)")
     if str(review.get("revised_text") or "").strip():
         parts.append("수정본")
+    if review.get("result") and review.get("proofread"):
+        n_proof = sum(len(e.get("items") or []) for e in review["proofread"] if isinstance(e, dict))
+        parts.append(f"오탈자 검사({n_proof}건)")
     n_br = len(snap.get("batch_review") or [])
     if n_br:
         parts.append(f"일괄 검토 {n_br}명")

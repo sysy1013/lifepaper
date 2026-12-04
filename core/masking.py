@@ -96,9 +96,15 @@ _COMPOUND_RE = "|".join(_COMPOUND_SURNAMES)
 _NAME_LABEL_OPEN_PATTERN = re.compile(
     rf"{_LABEL_WORDS}(?:\s*([:：])\s*|\s+)([가-힣]{{2,4}})(?![가-힣])"
 )
-# 'OOO 학생' — 확장 성씨 + 2자 또는 복성 + 2자 ('학생회·학생들' 제외)
+# 'OOO 학생' 문맥 전용 — 거의 모든 한 글자 성씨(희성 곡·뇌·빙·즙 등 포함). 문맥이 강한 대신 첫 글자
+# 제한이 느슨하므로, 3자 고정 + 끝 글자·가운데 글자 규칙(_open_title_name_ok)으로 일반어를 거른다.
+_BROAD_SURNAMES = _EXT_SURNAMES + (
+    "가간개곡관교군궁근금난낭내뇌누담당대독돈등란랑려로뢰리림만매묘미범부비빙삼섭손수순십애야영점"
+    "종준즙증창춘탄"
+)
+# 'OOO 학생' — 성씨(넓은 목록) + 2자 또는 복성 + 2자 ('학생회·학생들' 제외)
 _NAME_TITLE_OPEN_PATTERN = re.compile(
-    rf"(?<![가-힣])((?:{_COMPOUND_RE})[가-힣]{{2}}|[{_EXT_SURNAMES}][가-힣]{{2}})(?=\s*학생(?!회|들))"
+    rf"(?<![가-힣])((?:{_COMPOUND_RE})[가-힣]{{2}}|[{_BROAD_SURNAMES}][가-힣]{{2}})(?=\s*학생(?!회|들))"
 )
 # 확장 성씨로 시작하는 교과 용어(이름표·'학생' 문맥에서도 이름이 아님)
 _TERM_STOPWORDS = frozenset(
@@ -111,8 +117,36 @@ _TERM_STOPWORDS = frozenset(
 )
 # 3자 교과 용어 끝 글자(이름 끝으로는 거의 안 쓰임) — 확장 성씨 문맥에서만 쓴다.
 _TERM_END = frozenset("량률율체력법론질값액핵막층류물계식")
-# '성실한·이끄는·어려운 학생' 같은 관형형 끝 글자 — 확장 성씨 '학생' 문맥에서 거부
-_ADNOMINAL_END = frozenset("한는던된할운적별인일")
+# '성실한·이끄는 학생' 같은 관형형 끝 글자 — 확장 성씨 '학생' 문맥에서 거부(이름 끝으로 드문 글자만).
+# '은·인·운'은 이름 끝에도 흔해(하은·서인·지운) 여기 두지 않고 가운데 글자로 따로 가린다.
+_ADNOMINAL_END = frozenset("한는던된할적별일른런쁜픈")
+# 끝 글자별로 '형용사·서술격 관형형'을 만드는 가운데 글자.
+#   운: ㅂ 불규칙(어려운·가벼운·고마운·새로운·무서운·귀여운·놀라운·가까운)
+#   인: 서술격(-적인·-국인·-중인)   은: 수줍은·상받은·젊은 류   준: 도와준·알려준
+_AMBIG_END_MID = {
+    "운": frozenset("가거까꺼러려로마벼서여워라다"),
+    "인": frozenset("적국중"),
+    "은": frozenset("받같줍곧얕늙젊넓깊높좋많작낮없있"),
+    "준": frozenset("와워려쳐여"),
+}
+# '학생' 앞에 자주 오는 집단·신분 낱말 끝 글자(우리반·방송부·응원단·졸업생·고학년)
+_GROUP_END = frozenset("반부팀단생년")
+# 넓은 성씨로 시작하는 '학생' 앞 일반 낱말(이름 끝 글자와 겹쳐 규칙만으로는 못 거르는 것)
+_TITLE_STOPWORDS = frozenset(
+    {
+        "동아리", "기숙사", "방과후", "장애인", "외국인", "한국인", "미국인", "지식인", "현대인", "사회인",
+        "후배인", "선배인", "친구인", "상당수", "대다수", "나머지", "부반장", "부회장", "원어민", "다문화",
+        "전학온", "신입", "전학", "이런", "그런", "남다른", "배운", "도운", "고운",
+    }
+)
+
+
+def _ambiguous_adnominal(w: str) -> bool:
+    """'어려운·외국인·수줍은·도와준'처럼 이름 끝 글자(운·인·은·준)로 끝나는 관형형 낱말인지."""
+    if len(w) != 3:
+        return False
+    mids = _AMBIG_END_MID.get(w[-1])
+    return bool(mids) and w[1] in mids
 
 
 def _open_name_blocked(w: str) -> bool:
@@ -124,10 +158,10 @@ def _open_name_blocked(w: str) -> bool:
     return len(w) >= 3 and w[-1] in _HARD_END
 
 
-def _starts_with_surname(w: str) -> bool:
+def _starts_with_surname(w: str, surnames: str = _EXT_SURNAMES) -> bool:
     if len(w) == 4:
         return w[:2] in _COMPOUND_SURNAMES
-    return w[:1] in _EXT_SURNAMES
+    return w[:1] in surnames
 
 
 def _open_label_name_ok(w: str, colon: bool) -> bool:
@@ -142,10 +176,15 @@ def _open_label_name_ok(w: str, colon: bool) -> bool:
 
 
 def _open_title_name_ok(w: str, particle_seen: set[str]) -> bool:
-    """'OOO 학생' 후보(확장 성씨). 교과 용어 끝·관형형 끝('성실한·이끄는')은 거부."""
-    if _open_name_blocked(w) or not _starts_with_surname(w):
+    """'OOO 학생' 후보(넓은 성씨 3자·복성 4자).
+
+    거부: 흔한 낱말·교과 용어(표현형·염색체·변화량), 교과 용어 끝(량·률·체…), 집단 낱말(우리반·방송부),
+    관형형 끝('성실한·이끄는' — 조사 붙은 형태로도 나왔으면 허용), 이름 끝과 겹치는 관형형
+    ('어려운·외국인·수줍은·도와준' — 가운데 글자로 판정). '채하은·표지운·변서인'은 통과한다.
+    """
+    if w in _TITLE_STOPWORDS or _open_name_blocked(w) or not _starts_with_surname(w, _BROAD_SURNAMES):
         return False
-    if w[-1] in _TERM_END:
+    if w[-1] in _TERM_END or w[-1] in _GROUP_END or _ambiguous_adnominal(w):
         return False
     return not (w[-1] in _ADNOMINAL_END and w not in particle_seen)
 # "3학년 2반 이영희", "2반 15번 이영희"처럼 학반·번호 뒤에 오는 이름 (1회만 나와도 인정)
@@ -457,6 +496,7 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
             if w and _open_label_name_ok(w, bool(m.group(1))):
                 strong_ctx.add(w)
         for m in _NAME_TITLE_OPEN_PATTERN.finditer(norm):
+            # 닫힌 목록 성씨 3자는 위 title_ctx가 맡는다(여기는 목록 밖 성씨·복성만).
             if m.group(1) and (len(m.group(1)) == 4 or m.group(1)[0] not in _SURNAMES):
                 open_title.add(m.group(1))
         for pattern in (
@@ -491,12 +531,16 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
         if not _looks_like_common_word(w) and (len(w) != 3 or w[-1] not in _HARD_END):
             scored[w] = 3
     for w in title_ctx:
-        if w in scored or _looks_like_common_word(w):
+        if w in scored or _looks_like_common_word(w) or w in _TITLE_STOPWORDS:
             continue
         # 'OOO 학생'은 문맥이 있으므로 '지은·하은' 같은 끝 글자는 허용하되,
-        # '성실한·우수한 학생' 같은 관형형(-한)과 조사·어미 끝 글자는 거부한다.
+        # '성실한·우수한 학생' 같은 관형형(-한)과 조사·어미 끝 글자, '어려운·한국인' 같은
+        # 이름 끝과 겹치는 관형형은 거부한다.
         if len(w) == 3 and (
-            w[-1] in _HARD_END or (w[-1] in "한는던된할" and w not in particle_seen)
+            w[-1] in _HARD_END
+            or w[-1] in _GROUP_END
+            or _ambiguous_adnominal(w)
+            or (w[-1] in "한는던된할른런" and w not in particle_seen)
         ):
             continue
         scored[w] = 3

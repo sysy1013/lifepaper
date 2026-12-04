@@ -281,6 +281,58 @@ class GlobalFailureCounter:
 
 AUTH_TOTAL_DELAY_CAP = 30.0  # 세션 지연 + 전체 지연의 합 상한(초) — 어떤 경우에도 이보다 오래 막지 않는다
 
+# ── 전체 실패 지연 단계 설정 (환경변수 또는 secrets.toml 같은 키로 조정) ──
+# 이름                     기본   허용 범위       뜻
+# LP_GLOBAL_FAIL_STEP       60    10 ~ 10000     지속 창 안 실패가 이 수의 k배를 넘으면 단계 k(지연 2^k배)
+# LP_GLOBAL_SUSTAIN_WINDOW  900   60 ~ 86400     지속 실패를 세는 창(초)
+# LP_GLOBAL_DELAY_MAX       20    5 ~ 120        전체 지연(급증+지속) 상한(초, 급증 상한 5초 이상)
+# LP_AUTH_DELAY_CAP         30    1 ~ 300        세션 지연 + 전체 지연의 합 상한(초) — 하드 잠금은 없다
+# 값이 없거나 숫자가 아니거나 NaN·무한대이면 기본값, 범위를 벗어나면 경계값으로 자른다(설정 실수로
+# 보호가 꺼지거나 정상 사용자가 몇 분씩 막히지 않게). 우선순위: 환경변수 > secrets > 기본값.
+LOGIN_TIER_SPECS: dict[str, tuple[float, float, float]] = {
+    "LP_GLOBAL_FAIL_STEP": (60, 10, 10_000),
+    "LP_GLOBAL_SUSTAIN_WINDOW": (900, 60, 86_400),
+    "LP_GLOBAL_DELAY_MAX": (20, 5, 120),
+    "LP_AUTH_DELAY_CAP": (AUTH_TOTAL_DELAY_CAP, 1, 300),
+}
+
+
+def _setting_num(raw, default: float, lo: float, hi: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return float(default)
+    try:
+        v = float(str(raw).strip()) if not isinstance(raw, (int, float)) else float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+    if v != v or v in (float("inf"), float("-inf")):
+        return float(default)
+    return float(min(max(v, lo), hi))
+
+
+def login_tier_settings(env=None, secrets=None) -> dict[str, float]:
+    """로그인 전체 지연 단계 설정(LOGIN_TIER_SPECS) — 범위로 자른 값만 돌려준다.
+
+    env 기본은 os.environ, secrets는 dict 비슷한 객체(없으면 무시). 읽기 오류는 기본값으로 대신한다.
+    """
+    import os
+
+    env = os.environ if env is None else env
+    out: dict[str, float] = {}
+    for name, (default, lo, hi) in LOGIN_TIER_SPECS.items():
+        raw = None
+        try:
+            raw = env.get(name)
+        except Exception:
+            raw = None
+        if (raw is None or str(raw).strip() == "") and secrets is not None:
+            try:
+                raw = secrets.get(name)
+            except Exception:
+                raw = None
+        out[name] = _setting_num(raw, default, lo, hi)
+    out["LP_GLOBAL_FAIL_STEP"] = float(int(out["LP_GLOBAL_FAIL_STEP"]))
+    return out
+
 
 def auth_sleep(seconds: float) -> None:
     """로그인 지연 대기. 테스트는 이 함수를 바꿔 끼운다(time.sleep 전역 패치 금지 — AppTest 대기 루프)."""

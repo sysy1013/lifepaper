@@ -112,6 +112,7 @@ from core.appkit import (
     LoginLimiter,
     apply_proofread_items,
     attempt_login,
+    login_tier_settings,
     cap_text,
     clear_undo,
     defang_md,
@@ -2288,17 +2289,32 @@ AUTH_MSG_KEY = "_auth_msg"
 AUTH_LIMITER = LoginLimiter(max_fails=8, lockout_s=300.0, base_delay=0.5, max_delay=10.0)
 
 
+def _login_tiers() -> dict[str, float]:
+    """로그인 지연 단계 설정(LP_GLOBAL_FAIL_STEP·LP_GLOBAL_SUSTAIN_WINDOW·LP_GLOBAL_DELAY_MAX·
+    LP_AUTH_DELAY_CAP). 환경변수 > secrets > 기본값(60회·900초·20초·30초), 범위로 자른다
+    (core.appkit.LOGIN_TIER_SPECS). secrets를 읽지 못해도 기본값으로 동작한다."""
+    try:
+        secrets = st.secrets
+    except Exception:
+        secrets = None
+    return login_tier_settings(secrets=secrets)
+
+
 @st.cache_resource(show_spinner=False)
 def _global_auth_failures() -> GlobalFailureCounter:
-    """프로세스 전체 암호 실패 시각 카운터(개인정보 없음). 급증하면 모든 시도를 늦춘다."""
+    """프로세스 전체 암호 실패 시각 카운터(개인정보 없음). 급증하면 모든 시도를 늦춘다.
+
+    지속 단계 기준·창·상한은 _login_tiers() 설정을 따른다(프로세스당 1번 읽음).
+    """
+    tiers = _login_tiers()
     return GlobalFailureCounter(
         window_s=60.0,
         threshold=20,
         step=0.5,
         max_penalty=5.0,
-        sustain_window_s=900.0,
-        sustain_threshold=60,
-        max_total_penalty=20.0,
+        sustain_window_s=tiers["LP_GLOBAL_SUSTAIN_WINDOW"],
+        sustain_threshold=int(tiers["LP_GLOBAL_FAIL_STEP"]),
+        max_total_penalty=tiers["LP_GLOBAL_DELAY_MAX"],
     )
 
 
@@ -2330,7 +2346,9 @@ def _on_password_submit() -> None:
     glob = _global_auth_failures()
     # 세션 지연(지수) + 전체 지연(급증·지속 단계) → 상한 대기 → 상수 시간 비교(bytes — 한글 암호도 안전).
     # 전체 카운터는 늦추기만 하고 잠그지 않는다(세션 잠금은 그 세션에만).
-    outcome, _delay = attempt_login(pw, correct, state, AUTH_LIMITER, glob)
+    outcome, _delay = attempt_login(
+        pw, correct, state, AUTH_LIMITER, glob, cap=_login_tiers()["LP_AUTH_DELAY_CAP"]
+    )
     if outcome == "ok":
         st.session_state["auth_ok"] = True
         st.session_state.pop(AUTH_MSG_KEY, None)
@@ -2671,6 +2689,15 @@ WORKFILE_NOTICE = (
     "작업이 끝나면 파일을 지워 주세요. API 키·접근 암호는 들어가지 않습니다."
 )
 _ACT_TEXT_PREFIX = "act_sec_draft_text_"
+_PROOF_KEY_RE = re.compile(r"^proofread_review(?:__(\d{1,2}))?$")
+WORKFILE_CTX_KEY = "workfile_save_context"
+WORKFILE_CTX_LABEL = "생성 맥락(자기평가서 원문 등)도 파일에 저장"
+WORKFILE_CTX_HELP = (
+    "켜면 일괄 초안을 만들 때 쓴 자기평가서 원문·관찰 메모·작년 기록도 파일에 들어가, "
+    "불러온 뒤 '실패만 다시 시도'로 실패한 학생만 다시 만들 수 있습니다. "
+    "끄면(기본) 원문은 저장되지 않아 파일에 남는 학생 정보가 줄어드는 대신, 불러온 뒤에는 "
+    "자기평가서를 다시 올려 '전체 다시 만들기'로 만들어야 합니다."
+)
 
 
 def _allowed_activity_keys() -> set[str]:
@@ -2711,6 +2738,23 @@ def collect_workfile_snapshot() -> dict:
     else:
         ctx = None
     revised = ss.get("revised_text")
+    # 단일 검토 오탈자: 'proofread_review'(본문 전체) · 'proofread_review__{n}'(과목 구간) + 본문 서명.
+    proof: list[dict] = []
+    for k in list(ss.keys()):
+        m = _PROOF_KEY_RE.match(k) if isinstance(k, str) else None
+        if not m or not isinstance(ss.get(k), list):
+            continue
+        proof.append(
+            {
+                "part": int(m.group(1)) if m.group(1) is not None else -1,
+                "sig": ss.get(_proofread_sig_key(k)),
+                "items": ss.get(k),
+            }
+        )
+    proof.sort(key=lambda e: e["part"])
+    drafts_src = None
+    if isinstance(ss.get("batch_drafts_ctx"), dict):
+        drafts_src = ss["batch_drafts_ctx"].get("eval_cols")
     return {
         "settings": {
             **{k: ss.get(k) for k in WF_SETTING_STR_KEYS},
@@ -2725,12 +2769,15 @@ def collect_workfile_snapshot() -> dict:
         "activity": {k: ss.get(k) for k in allowed_act if isinstance(ss.get(k), str)},
         "batch_drafts": batch,
         "batch_drafts_ctx": ctx,
+        "batch_drafts_src": drafts_src,
         "review": {
             "result": ss.get("review_result"),
             "revised_text": revised if isinstance(revised, str) else "",
             "quality": ss.get("quality_review"),
+            "proofread": proof,
         },
         "batch_review": [dict(b) for b in ss.get("batch_review") or [] if isinstance(b, dict)],
+        "batch_review_src": ss.get("batch_review_src"),
     }
 
 
@@ -2794,8 +2841,15 @@ def _apply_workfile(snap: dict) -> None:
     if batch:
         ss["batch_drafts"] = [dict(b) for b in batch]
         ctx = snap.get("batch_drafts_ctx")
+        src = snap.get("batch_drafts_src")
         if isinstance(ctx, dict) and len(ctx.get("inputs") or []) == len(batch):
             ss["batch_drafts_ctx"] = {**ctx, "inputs": [tuple(x) for x in ctx["inputs"]]}
+            if not ctx.get("eval_cols") and isinstance(src, dict):
+                ss["batch_drafts_ctx"]["eval_cols"] = dict(src)
+        elif isinstance(src, dict):
+            # 생성 맥락 없이 저장한 파일: 원본 표 정보만 둔다(inputs가 비어 '실패만 다시 시도'는
+            # 숨고 '전체 다시 만들기' 안내가 나온다 — 명렬표 붙여 내려받기는 같은 표를 올리면 다시 보임).
+            ss["batch_drafts_ctx"] = {"inputs": [], "eval_cols": dict(src)}
 
     # v2: 검토 결과·수정본·품질 진단·일괄 검토 — AI를 다시 부르지 않고 그대로 보여 준다.
     review = snap.get("review") or {}
@@ -2810,6 +2864,14 @@ def _apply_workfile(snap: dict) -> None:
             ss["revised_text"] = review["revised_text"]
         if isinstance(review.get("quality"), dict):
             ss["quality_review"] = review["quality"]
+        # 오탈자: 저장된 본문 서명을 그대로 둔다(본문이 달라지면 get_proofread가 숨김).
+        for e in review.get("proofread") or []:
+            part = e.get("part")
+            if not isinstance(part, int) or isinstance(part, bool):
+                continue
+            key = "proofread_review" if part < 0 else f"proofread_review__{part}"
+            ss[key] = [dict(it) for it in e.get("items") or []]
+            ss[_proofread_sig_key(key)] = e.get("sig")
     for k in ("revised_edit", "revised_edit__src"):
         ss.pop(k, None)
     br = snap.get("batch_review") or []
@@ -2824,6 +2886,9 @@ def _apply_workfile(snap: dict) -> None:
         ]
         for k in [k for k in ss.keys() if isinstance(k, str) and k.startswith("batch_revised_")]:
             ss.pop(k, None)
+        src = snap.get("batch_review_src")
+        if isinstance(src, dict):
+            ss["batch_review_src"] = dict(src)
 
 
 def _import_workfile() -> None:
@@ -2849,9 +2914,15 @@ def _import_workfile() -> None:
     if omitted:
         names = {"batch_review": "일괄 검토 결과", "batch_drafts_ctx": "일괄 초안 생성 맥락"}
         extra = " 파일 크기 제한으로 저장 때 빠진 항목: " + ", ".join(names.get(k, k) for k in omitted) + "."
+    if snap.get("batch_drafts") and snap.get("context_saved") is False:
+        extra += (
+            " 이 파일은 생성 맥락(자기평가서 원문) 없이 저장되어, 실패한 초안은 자기평가서를 다시 올려 "
+            "'전체 다시 만들기'로 만들어야 합니다."
+        )
     st.session_state[WORKFILE_MSG_KEY] = (
         "ok",
         f"✅ 작업 파일을 복원했습니다{when}: {snapshot_summary(snap)}.{extra} "
+        "⚠️ 이 파일에는 학생 개인정보가 가리지 않은 채 들어 있습니다 — "
         "확인이 끝나면 내려받은 파일은 지워 주세요.",
     )
 
@@ -2861,9 +2932,20 @@ def render_workfile_panel() -> None:
     with st.expander("💾 작업 파일 저장·불러오기", expanded=False):
         st.caption(WORKFILE_NOTICE)
         snap = collect_workfile_snapshot()
+        # 기본은 끔: 자기평가서 원문 같은 생성 입력은 꼭 필요할 때만 파일에 남긴다.
+        save_ctx = st.checkbox(
+            WORKFILE_CTX_LABEL, value=False, key=WORKFILE_CTX_KEY, help=WORKFILE_CTX_HELP
+        )
+        has_ctx = bool(((snap.get("batch_drafts_ctx") or {}).get("inputs")))
+        if has_ctx:
+            st.caption(
+                "🔒 켜면 자기평가서 원문까지 저장되어 불러온 뒤 '실패만 다시 시도'가 됩니다."
+                if not save_ctx
+                else "⚠️ 자기평가서 원문·관찰 메모가 파일에 함께 저장됩니다. 파일 관리에 더 주의해 주세요."
+            )
         st.download_button(
             "💾 지금 작업 내려받기 (.json)",
-            data=lambda: build_workfile(snap),
+            data=lambda: build_workfile(snap, include_context=save_ctx),
             file_name=WORKFILE_NAME,
             mime=WORKFILE_MIME,
             key="workfile_download",
@@ -4379,7 +4461,8 @@ def render_draft_retry(batch: list[dict]) -> None:
         if n_failed:
             st.info(
                 f"ℹ️ 실패한 {n_failed}명만 다시 만들 수 없습니다 — 이 결과에는 원래 생성 입력"
-                "(자기평가서 원문 등)이 함께 저장되어 있지 않습니다(이전 형식 작업 파일 등). "
+                "(자기평가서 원문 등)이 함께 저장되어 있지 않습니다(생성 맥락 없이 저장한 작업 파일·"
+                "이전 형식 작업 파일 등). "
                 "자기평가서 파일이나 엑셀을 위에 다시 올린 뒤 아래 버튼으로 전체를 다시 만드세요. "
                 "성공한 초안도 새로 만들어집니다."
             )
