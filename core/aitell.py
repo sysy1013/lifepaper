@@ -283,6 +283,97 @@ def _ngram_findings(text: str) -> list[dict]:
     return out
 
 
+# 반복 명사구: 한 문장 안(또는 이웃 두 문장)에 같은 '명사+조사' 어절이 두 번 이상 나오는 꼴.
+# 예) '오차 원인을 스스로 되짚어 보며 오차 원인을 분석함' — 입력 두 곳을 그대로 합친 흔적.
+# 조사는 명사 뒤에서만 쓰이는 것으로 좁히고(은/는/도는 동사 관형형과 헷갈려 뺌),
+# 어간 끝이 용언처럼 보이면(하·되·지 등) 빼서 오탐을 줄인다.
+_NP_TOKEN_RE = re.compile(r"^([가-힣]{2,}?)(에서|으로|을|를|이|가|의|에|로|과|와)$")
+_NP_VERBISH_TAIL = ("하", "되", "지", "게", "고", "며", "서", "어", "아", "히", "기")
+# 한 문장에 두 번 나와도 자연스러운 말(교과·학과명, 수업 맥락 기본어).
+REPEAT_NP_ALLOW = frozenset(
+    {
+        "국어", "수학", "영어", "과학", "사회", "역사", "한국사", "도덕", "윤리", "물리", "물리학",
+        "화학", "생명과학", "지구과학", "생물", "지리", "경제", "정치", "음악", "미술", "체육",
+        "기술", "가정", "정보", "한문", "문학", "독서", "작문", "화법", "통계", "기하", "미적분",
+        "학생", "학생들", "친구", "친구들", "모둠", "조원", "모둠원", "교사", "선생님", "수업", "활동",
+        "학과", "전공", "과목", "교과", "자신", "서로", "스스",
+    }
+)
+
+
+def _np_items(sentence: str) -> list[tuple[str, str, str]]:
+    """문장의 (명사 어간, 조사, 바로 앞 어절) 목록. 앞 어절은 '오차 원인'처럼 구 표시용."""
+    words = _WORD_RE.findall(sentence)
+    out = []
+    for i, w in enumerate(words):
+        m = _NP_TOKEN_RE.match(w)
+        if not m:
+            continue
+        stem = m.group(1)
+        if stem in REPEAT_NP_ALLOW or stem.endswith(_NP_VERBISH_TAIL):
+            continue
+        out.append((stem, m.group(2), words[i - 1] if i else ""))
+    return out
+
+
+def _repeats(items: list[tuple[str, str, str]]) -> list[str]:
+    """한 목록 안에서 같은 '명사+조사' 어절 또는 같은 '앞 어절+명사'가 두 번 이상 나온 구."""
+    out: list[str] = []
+    for stem in dict.fromkeys(s for s, _j, _p in items):
+        occ = [(j, p) for s, j, p in items if s == stem]
+        if len(occ) < 2:
+            continue
+        same_josa = len({j for j, _ in occ}) < len(occ)
+        prevs = [p for _, p in occ if p]
+        same_prev = len(prevs) >= 2 and len(set(prevs)) < len(prevs)
+        if not (same_josa or same_prev):
+            continue  # '자료를 … 자료의'처럼 조사도 앞말도 다르면 넘긴다
+        if same_prev:
+            top = Counter(prevs).most_common(1)[0][0]
+            out.append(f"{top} {stem}")
+        else:
+            out.append(stem)
+    return out
+
+
+def repeated_noun_phrases(text: str) -> list[str]:
+    """한 문장 안, 또는 이웃 두 문장에 걸쳐 되풀이된 명사구(나온 순서, 중복 없음).
+
+    이웃 문장은 오탐을 줄이려 앞 어절까지 같은 2어절 구('실험 결과')만 본다.
+    """
+    per = [_np_items(s) for s in _sentences(text)]
+    found: list[str] = []
+    for items in per:
+        for ph in _repeats(items):
+            if ph not in found:
+                found.append(ph)
+    for a, b in zip(per, per[1:]):
+        pa = {f"{p} {s}" for s, _j, p in a if p and p not in REPEAT_NP_ALLOW}
+        for s, _j, p in b:
+            ph = f"{p} {s}"
+            if p and ph in pa and ph not in found and s not in found:
+                found.append(ph)
+    return found
+
+
+def _repeated_np_findings(text: str) -> list[dict]:
+    hits = repeated_noun_phrases(text)
+    if not hits:
+        return []
+    return [
+        _finding(
+            "repeated_np",
+            "같은 명사구 반복",
+            f"한 문장·이웃 문장에서 되풀이된 명사구 {len(hits)}곳: 「{'」, 「'.join(hits[:3])}」",
+            "같은 명사구는 한 번만 쓰고, 입력 두 곳에서 겹친 내용이면 한 서술로 합치기"
+            "(예: '오차 원인을 되짚어 보며 오차 원인을 분석함' → '오차 원인을 되짚어 분석함')",
+            len(hits),
+            min(4 * len(hits), 8),
+            hits[:3],
+        )
+    ]
+
+
 # 역량형 맺음: 역량·능력 등을 주어로 한 평가 문장, 앞 문장들을 묶어 평가·요약하는 문장.
 _CAPSTONE_RE = re.compile(
     r"(?:역량|능력|자질|면모|자세|소양)(?:이|가|을|를|도)?\s?"
@@ -471,6 +562,7 @@ def ai_tell_report(text: str) -> dict:
         + _length_findings(sents)
         + _opening_findings(sents)
         + _ngram_findings(text)
+        + _repeated_np_findings(text)
         + _closing_findings(sents)
         + _capstone_findings(sents)
         + _example_copy_findings(text)
@@ -539,4 +631,4 @@ HUMANIZE_RULES = """[사람이 쓴 듯한 문장 원칙]
 12. 줄표(—), 글머리표, 번호, 따옴표 강조, 마크다운 서식을 쓰지 않는다. 학생 이름·인칭 대명사를 쓰지 않는다.
 13. 평가 부사(구체적으로, 명확히, 바르게, 정확히, 꼼꼼히, 끝까지, 스스로, 다각도로, 면밀히, 철저히)와 정도 수식어(미세한, 세밀한, 정밀한, 정량적, 심층적)는 입력 자료에 같은 말이 있을 때만 쓴다. 입력에 없는 세부 동작(데이터를 기록함, 그래프로 시각화함 등)을 만들지 않는다.
 14. 덕목에 이름을 붙여 '보임'으로 맺지 않는다(유연함·꼼꼼함·책임감·성실함을 보임). 그 덕목이 드러난 행동만 적고, 근거 행동이 자료에 없으면 그 낱말을 지운다. 지운 자리를 새 사실로 채우지 않는다.
-15. 한 사실은 한 번만 쓴다. 같은 관찰을 말만 바꿔 다시 서술하거나 뜻이 같은 동사 둘을 겹쳐 쓰지 않는다(분석하고 검토함). 쓸 사실이 떨어지면 목표 분량보다 짧아도 거기서 끝낸다. 활동은 일어난 순서대로 쓴다."""
+15. 한 사실은 한 번만 쓴다. 같은 관찰을 말만 바꿔 다시 서술하거나 뜻이 같은 동사 둘을 겹쳐 쓰지 않는다(분석하고 검토함). 같은 명사구는 한 문장과 이웃 문장에서 한 번만 쓰고, 입력 두 곳에 같은 말이 겹치면 하나로 합쳐 서술한다('오차 원인을 되짚어 보며 오차 원인을 분석함'→'오차 원인을 되짚어 분석함'). 쓸 사실이 떨어지면 목표 분량보다 짧아도 거기서 끝낸다. 활동은 일어난 순서대로 쓴다."""
