@@ -74,3 +74,6 @@ NOTES.local*
 
 # ── 일일 보안 점검 보고서 (로컬 전용, 커밋 금지) ──
 docs/security-daily/
+
+# private school guidance (never commit)
+private/
