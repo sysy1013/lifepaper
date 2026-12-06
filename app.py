@@ -73,6 +73,8 @@ from core.formatting import (
     safe_xlsx_bytes,
 )
 from core import schoolguide
+from core.guideleak import USER_MESSAGE as GUIDE_LEAK_MESSAGE
+from core.guideleak import GuideLeakError
 from core.export import build_student_bundle as build_zip  # ZIP 엔트리명은 safe_zip_names로 정리
 from core.export import neis_paste_report, safe_zip_name
 from core.insights import (
@@ -131,13 +133,15 @@ from core.activities import (
     ActivityNotAllowed,
     adjust_input_bounds,
     check_draft as check_activity_draft,
+    check_seteuk,
     default_style_examples,
     effective_limit_chars,
     forbidden_hints,
     get_section as get_activity_section,
     guide_lines as activity_guide_lines,
+    violation_lines as activity_violation_lines,
 )
-from core.aitell import ai_tell_report
+from core.aitell import ai_tell_report, ungrounded_modifiers
 from core.alternatives import (
     OBSERVED_KEEP as ALT_OBSERVED_KEEP,
     actual_cost_usd,
@@ -170,6 +174,7 @@ from core.workfile import (
 from core.textclean import normalize_spaces, strip_invisible
 from core.gemini import (
     ACTIVITY_AI_NOTICE,
+    AI_DRAFT_NOTICE,
     MODEL_CHOICES,
     GeminiCreditError,
     generate_activity_draft_masked,
@@ -257,6 +262,7 @@ from core.rules import (
     RULES_BASIS_LABEL,
     normalize_neis_item,
     filter_ignored,
+    fix_tilde_ranges,
     find_shared_sentences,
     find_similar_pairs,
     neis_bytes,
@@ -501,7 +507,11 @@ POLISH_POLICY_NOTE = (
 
 
 def ai_fail_text(e: BaseException) -> str:
-    """AI 호출 실패 안내(사유는 safe_error로 가린다)."""
+    """AI 호출 실패 안내(사유는 safe_error로 가린다). 지침 유출 차단은 전용 문구."""
+    if isinstance(e, GuideLeakError):
+        return f"❌ {GUIDE_LEAK_MESSAGE}"
+    if isinstance(e, ActivityNotAllowed):
+        return f"🚫 {e}"
     return f"❌ AI 응답을 받지 못했어요. 잠시 후 다시 눌러 주세요. (사유: {safe_error(e)})"
 _KEY_ERROR_RE = re.compile(
     r"\b40[13]\b|UNAUTHENTICATED|PERMISSION_DENIED|API[_ ]?KEY|INVALID_ARGUMENT.*key",
@@ -534,7 +544,11 @@ def note_ai_ok() -> None:
 
 
 def safe_error(e: BaseException, with_type: bool = True, extra=()) -> str:
-    """core.security.safe_error + 키 인증 오류 감지(실행 버튼 옆 상태 안내용)."""
+    """core.security.safe_error + 키 인증 오류 감지(실행 버튼 옆 상태 안내용).
+
+    본교 지침 유출 차단(GuideLeakError)은 고정 안내 문구만 돌려준다(일괄 처리는 그 학생만 실패)."""
+    if isinstance(e, GuideLeakError):
+        return GUIDE_LEAK_MESSAGE
     msg = _safe_error(e, with_type=with_type, extra=extra)
     note_ai_error(msg)
     return msg
@@ -1572,12 +1586,15 @@ def sidebar_uses_bytes() -> bool:
     return str(st.session_state.get("len_unit", "")).startswith("NEIS 바이트")
 
 
-def _length_adjust_fn(api_key: str, mask_map: list[tuple[str, str]]):
-    """adjust_to_target용: 실제 본문을 받아 마스킹 → Gemini 조절 → 복원한 본문을 돌려준다."""
+def _length_adjust_fn(api_key: str, mask_map: list[tuple[str, str]], guide_mode: str | None = None):
+    """adjust_to_target용: 실제 본문을 받아 마스킹 → Gemini 조절 → 복원한 본문을 돌려준다.
+
+    guide_mode: 본교 지침 발췌 모드(행특 등) — 있을 때만 넘긴다(가짜 함수 호환)."""
+    extra = {"guide_mode": guide_mode} if guide_mode else {}
 
     def fn(text: str, char_target: int) -> str:
         adjusted = adjust_length_with_gemini(
-            apply_mask(text, mask_map), char_target, api_key, retry=False
+            apply_mask(text, mask_map), char_target, api_key, retry=False, **extra
         )
         return remove_mask(adjusted, mask_map)
 
@@ -1629,6 +1646,7 @@ def render_length_adjuster(
     default_len: int,
     widget_key: str,
     clear_keys: tuple[str, ...] = (),
+    guide_mode: str | None = None,
 ) -> None:
     """세션 상태 state_key 본문의 분량을 화면 맨 위 '분량 기준'(글자/NEIS 바이트)에 맞춰 조절한다.
 
@@ -1686,7 +1704,7 @@ def render_length_adjuster(
             with st.spinner(f"분량 조절 중… ({AI_MODEL})"):
                 try:
                     res = adjust_to_target(
-                        text, int(target), unit, _length_adjust_fn(api_key, mask_map)
+                        text, int(target), unit, _length_adjust_fn(api_key, mask_map, guide_mode)
                     )
                     note_ai_ok()
                     if res["text"] != text:
@@ -2583,6 +2601,21 @@ def _paid_key_flag() -> bool:
     return bool(raw)
 
 
+def _guide_send_allowed() -> bool:
+    """본교 지침 전송 허용: PAID_KEY가 없으면(설정 안 함) 유료로 보고 허용, 있으면 그 값(참)일 때만."""
+    try:
+        if "PAID_KEY" not in st.secrets:
+            return True
+    except Exception:
+        return True
+    return _paid_key_flag()
+
+
+SCHOOL_GUIDE_FREE_KEY_CAPTION = (
+    "무료 키 설정(PAID_KEY=false)이라 본교 지침은 Gemini로 보내지 않습니다(입력이 제품 개선에 쓰일 수 있음)."
+)
+
+
 if _paid_key_flag():
     PAID_KEY_NOTE = (
         "🔑 이 서비스는 ",
@@ -3115,23 +3148,27 @@ with st.sidebar:
         if _pmsg:
             st.caption(_pmsg)
 
-    # 본교 지침(선택): 지침이 설정된 경우에만 보인다. 학교 이름(프리셋·가릴 단어)이 든 줄은 빼고 보낸다.
+    # 본교 지침(선택): 지침이 설정된 경우에만 토글이 보인다. 지침 본문은 화면 어디에도 그리지 않는다.
+    # 학교 이름(프리셋·가릴 단어·SCHOOL_GUIDE_BANNED)이 든 줄은 빼고 보낸다.
+    # 키 유형(PAID_KEY)을 명시적으로 '무료'로 둔 경우엔 지침을 보내지 않는다(값이 없으면 유료로 봄).
     if schoolguide.is_available():
         _guide_names = tuple(merge_mask_words(parse_custom_words(mask_words_raw), _preset_school))
+        _guide_paid = _guide_send_allowed()
         _guide_on = st.toggle(
             SCHOOL_GUIDE_TOGGLE_LABEL,
             value=True,
             key=SCHOOL_GUIDE_TOGGLE_KEY,
+            disabled=not _guide_paid,
             help="학교에서 정한 생기부 기재 지침을 초안·검토·다듬기 프롬프트에 기준으로 넣습니다. "
             "지침에 없는 사실을 만들지는 않습니다.",
         )
-        st.caption(SCHOOL_GUIDE_CAPTION)
-        with st.expander("📄 본교 지침 보기", expanded=False):
-            st.markdown(
-                schoolguide.guide_for(schoolguide.MODE_REVIEW, _guide_names)
-                or "표시할 내용이 없습니다."
-            )
-        GUIDE_CTX = schoolguide.GuideContext(enabled=bool(_guide_on), banned_names=_guide_names)
+        if _guide_paid:
+            st.caption(SCHOOL_GUIDE_CAPTION)
+        else:
+            st.caption(SCHOOL_GUIDE_FREE_KEY_CAPTION)
+        GUIDE_CTX = schoolguide.GuideContext(
+            enabled=bool(_guide_on) and _guide_paid, banned_names=_guide_names
+        )
 
     # 자주 바꾸지 않는 설정은 한 펼침에 모은다(펼침 안 위젯도 매 실행 그려지므로 값이 유지된다).
     with st.expander("⚙️ 고급 설정", expanded=False):
@@ -3879,6 +3916,17 @@ def render_polish_note(note: str) -> None:
         )
 
 
+def render_ungrounded_modifiers(draft: str, source_values) -> None:
+    """교사 확인 항목: 초안에 있으나 입력 자료에는 없는 평가 부사·수식어(고정 어휘)."""
+    src = "\n".join(v for v in (source_values or []) if isinstance(v, str))
+    mods = ungrounded_modifiers(draft or "", src)
+    if mods:
+        st.warning(
+            "🔎 입력에 없는 수식어: " + ", ".join(f"「{safe_md(w)}」" for w in mods[:8])
+            + " — 입력 자료에 근거가 없으면 지우세요(교사 확인)."
+        )
+
+
 def render_polish_button(
     state_key: str,
     limit_chars: int | None,
@@ -3886,6 +3934,7 @@ def render_polish_button(
     clear_keys: tuple[str, ...] = (),
     base: list[tuple[str, str]] | None = None,
     extra_texts: list[str] | None = None,
+    guide_mode: str | None = None,
 ) -> None:
     """현재 본문(state_key)에 '✍️ 어미 다듬기'(polish_natural)를 수동 실행한다.
 
@@ -3917,6 +3966,7 @@ def render_polish_button(
                         limit_chars=limit_chars or None,
                         custom_words=custom_words,
                         mask_map=pmap,
+                        **({"guide_mode": guide_mode} if guide_mode else {}),
                     )
                 note_ai_ok()
             except Exception as e:
@@ -3934,14 +3984,47 @@ def render_polish_button(
     render_polish_note(st.session_state.get(note_key, ""))
 
 
-def render_activity_check(sec, draft: str, club_type: str) -> None:
+def _review_guide_kw() -> dict:
+    """검토 모드 수정본·대안: 생기부 항목(행특·창체 등)에 맞는 본교 지침 모드. 항목이 없으면 {}."""
+    item = str(st.session_state.get(NEIS_ITEM_KEY) or "")
+    if not item or "제한 없음" in item:
+        return {}
+    return {"guide_mode": schoolguide.mode_for_category(item)}
+
+
+def _guide_on_now() -> bool:
+    """이 세션에서 본교 지침 반영이 켜져 있는지(화면 점검용 — AI 호출 문맥 밖)."""
+    return bool(GUIDE_CTX is not None and GUIDE_CTX.enabled and schoolguide.is_available())
+
+
+def render_school_checks(chk: dict) -> None:
+    """본교 결정 위반·표기 문제·임원 표기 경고(check_draft·check_seteuk 결과)."""
+    school = chk.get("school") or []
+    if school:
+        st.warning(
+            "🏫 본교 지침 점검: "
+            + ", ".join(f"「{safe_md(f['word'])}」 {safe_md(f['reason'])}" for f in school[:6])
+        )
+    fmt = chk.get("format") or []
+    if fmt:
+        st.warning(
+            f"✍️ 표기 점검: 특수문자·물결표·영문 {len(fmt)}곳 — "
+            + ", ".join(dict.fromkeys(f"「{safe_md(f['word'])}」" for f in fmt[:8]))
+        )
+    for w in chk.get("warnings") or []:
+        st.caption(f"🧑‍🏫 {safe_md(w)}")
+
+
+def render_activity_check(sec, draft: str, club_type: str, inputs: dict | None = None) -> None:
     """생성·편집된 초안 점검: 분량(글자·NEIS 바이트), 기재 금지(오류 리포트), 개조식 종결, AI 티."""
     words = list(custom_words) + [w for w, _ in mask_map]
+    chk_inputs = {**(inputs or {}), "club_type": club_type}
     try:
-        chk = check_activity_draft(sec.key, draft, {"club_type": club_type}, words)
+        chk = check_activity_draft(sec.key, draft, chk_inputs, words, guide_active=_guide_on_now())
     except ActivityNotAllowed as e:
         st.error(f"🚫 {e}")
         return
+    render_school_checks(chk)
     by_bytes = sidebar_uses_bytes()
     c1, c2, c3 = st.columns(3)
     c1.metric("글자 수 (공백 포함)", f"{chk['chars']:,} / {chk['limit_chars']:,}자")
@@ -3967,6 +4050,10 @@ def render_activity_check(sec, draft: str, club_type: str) -> None:
             + " — 아래 오류 리포트의 판정·근거를 보고 고쳐 주세요."
         )
     render_issue_report(draft, chk["findings"], [], None, set(), f"act_sec_{sec.key}")
+    pfx_in = f"act_sec_in_{sec.key}_"
+    render_ungrounded_modifiers(
+        draft, [v for k, v in st.session_state.items() if str(k).startswith(pfx_in)]
+    )
 
     rep = ai_tell_report(draft)
     with st.expander(
@@ -4014,6 +4101,8 @@ def render_activity_draft(sec_key: str) -> None:
     limit, not_allowed = _act_limit(sec, club_type)
     if not_allowed:
         st.error(f"🚫 {not_allowed} 클럽명은 NEIS에 직접 입력하세요.")
+    elif club_type == CLUB_TYPE_SELF and _guide_on_now():
+        st.warning(f"🏫 {schoolguide.SELF_CLUB_BLOCKED_MESSAGE}")
     elif club_type == CLUB_TYPE_SELF:
         st.info(
             f"ℹ️ 자율동아리는 동아리명 포함 {SELF_CLUB_LIMIT_CHARS}자 이내의 간단한 소개만 입력합니다"
@@ -4136,17 +4225,23 @@ def render_activity_draft(sec_key: str) -> None:
             st.caption("빈 초안은 저장하지 않습니다(이전 내용 유지).")
     render_undo_button(text_key, f"{sec.name} 초안", f"act_sec_undo_{sec.key}")
 
-    render_activity_check(sec, draft, meta.get("club_type", club_type))
+    ctx_raw = meta.get("inputs") or {}
+    render_activity_check(sec, draft, meta.get("club_type", club_type), ctx_raw)
 
     lim = _act_limit(sec, meta.get("club_type", club_type))[0] or sec.limit_chars
-    ctx_raw = meta.get("inputs") or {}
     ctx_vals = [str(v) for k, v in ctx_raw.items() if k != "club_type" and str(v or "").strip()]
-    render_polish_button(text_key, lim, f"act_sec_{sec.key}", extra_texts=ctx_vals)
+    # 다듬기·분량 조절·피드백 재생성도 항목 모드(행특 등)의 본교 지침을 그대로 쓴다.
+    sec_mode = schoolguide.mode_for_section(sec.key)
+    render_polish_button(
+        text_key, lim, f"act_sec_{sec.key}", extra_texts=ctx_vals, guide_mode=sec_mode
+    )
 
     # 생성 입력도 탐지에 넣는다: 입력의 이름표('이름: OOO')로 잡힌 이름이 초안에 1번만 남아도 가린다.
     adj_map, adj_auto = masked_ctx([draft, major] + ctx_vals)
     # 한도가 작은 항목(자율동아리 30자)도 조절 입력 하한을 한도로 낮춰 쓸 수 있다(adjust_input_bounds).
-    render_length_adjuster(text_key, api_key, adj_map, lim, f"act_sec_{sec.key}")
+    render_length_adjuster(
+        text_key, api_key, adj_map, lim, f"act_sec_{sec.key}", guide_mode=sec_mode
+    )
 
     # NEIS 입력 전 마지막 확인은 다운로드 버튼 바로 위에 둔다.
     render_final_checklist(f"act_sec_{sec.key}")
@@ -4199,7 +4294,11 @@ def render_activity_draft(sec_key: str) -> None:
                         apply_mask(fb, rmap),
                         int(lim * 0.9),
                         api_key,
-                        context={"category": sec.category, "observations": apply_mask(joined, rmap)},
+                        context={
+                            "category": sec.category,
+                            "observations": apply_mask(joined, rmap),
+                            "inputs": {"club_type": ctx_raw.get("club_type") or ""},
+                        },
                         section=sec.key,
                     )
                 note_ai_ok()
@@ -4421,6 +4520,61 @@ def batch_draft_texts(ctx: dict, idxs: list[int] | None = None) -> list[str]:
     return texts + list(ctx.get("style_examples") or [])
 
 
+def seteuk_hard_problems(chk: dict) -> list[str]:
+    """세특 자동 수정 대상: 기재 금지(소논문 포함)·본교 결정만.
+
+    분량·종결은 기존 분량 조절·점검 화면이, 표기(특수문자·영문)는 결과 화면 경고가 맡는다
+    (자료에서 온 영문 과목 용어 등으로 AI 호출을 늘리지 않음; 물결표 범위는 결정적으로 고침)."""
+    return activity_violation_lines(
+        {
+            "findings": chk.get("findings") or [],
+            "school": chk.get("school") or [],
+            "format": [],
+            "style_endings": [],
+            "over_limit": False,
+        }
+    )
+
+
+def fix_seteuk_draft(
+    text: str,
+    *,
+    key: str,
+    bmap: list[tuple[str, str]],
+    context: dict,
+    target_len: int,
+    subject: str = "",
+    limit: int = 0,
+    words=None,
+    guide_on: bool = False,
+) -> str:
+    """세특 초안(복원본) 결정적 점검 → 위반이 있으면 피드백 재생성 1회(마스킹 전송). 실패하면 원문 유지.
+
+    창체·행특 생성의 check/fix 루프와 같은 검사(기재 금지·소논문 실적·특수문자·영문·본교 결정)를 쓴다.
+    """
+    text = fix_tilde_ranges(text or "")
+    chk = check_seteuk(
+        text, subject=subject, limit_chars=limit or 500, custom_words=words, guide_active=guide_on
+    )
+    problems = seteuk_hard_problems(chk)
+    if not problems or not str(key or "").strip():
+        return text
+    fb = (
+        "아래 문제를 모두 고친다(그 밖의 문장은 그대로 둔다):\n"
+        + "\n".join(f"- {p}" for p in problems)
+    )
+    try:
+        fixed = refine_draft_with_gemini(
+            apply_mask(text, bmap), apply_mask(fb, bmap), int(target_len or 500), key, context=context
+        )
+    except GuideLeakError:
+        raise
+    except Exception:
+        return text
+    fixed = fix_tilde_ranges(remove_mask(fixed, bmap))
+    return fixed if fixed.strip() else text
+
+
 def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
     """일괄 초안 작업 job(idx) — 최초 생성과 '실패만 다시 시도'가 같은 경로(마스킹·복원)를 쓴다.
 
@@ -4437,6 +4591,7 @@ def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
     limit = ctx.get("limit") or 0
     key_ = api_key
     words_ = custom_words
+    guide_on_ = _guide_on_now()
 
     def job(idx: int) -> dict:
         stem, eval_text, err, row_major = inputs[idx]
@@ -4465,14 +4620,34 @@ def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
                 observations=apply_mask(note, bmap),
                 **extra,
             )
+            # 결정적 점검(기재 금지·소논문·특수문자·영문·본교 결정) → 위반이 있으면 1회 수정
+            category = ctx.get("category") or "세특"
+            draft_real = fix_seteuk_draft(
+                remove_mask(draft, bmap),
+                key=key_,
+                bmap=bmap,
+                context={
+                    "category": category,
+                    "subject": masked_subject,
+                    "performance": masked_performance,
+                    "self_eval": apply_mask(eval_text, bmap),
+                    "observations": apply_mask(note, bmap),
+                },
+                target_len=ctx.get("target_len") or 500,
+                subject=ctx.get("subject") or "",
+                limit=limit,
+                words=words_,
+                guide_on=guide_on_,
+            )
             # 같은 작업 스레드에서 자동 'AI 티 줄이기'(대상일 때만 1회, 검증 실패 시 원문 유지)
             pol = auto_polish_text(
-                remove_mask(draft, bmap),
+                draft_real,
                 key_,
                 limit_chars=limit or None,
                 custom_words=words_,
                 mask_map=bmap,
                 enabled=bool(ctx.get("auto_polish", True)),
+                guide_mode=schoolguide.mode_for_category(category),
             )
             return {**base, "draft": pol["text"], "polish_note": pol["note"], "error": ""}
         except Exception as e:
@@ -4726,6 +4901,7 @@ def render_sentence_alternatives(
                                     mask_findings(problems, alt_map),
                                     apply_mask(major, alt_map),
                                     api_key,
+                                    **_review_guide_kw(),
                                 )
                         alts = [remove_mask(a, alt_map) for a in alts or []]
                         good = compliant_alternatives(alts, it["words"], custom_words)
@@ -5195,6 +5371,7 @@ if mode == MODE_REVIEW:
                                 mask_findings(findings, rev_map),
                                 apply_mask(major, rev_map),
                                 api_key,
+                                **_review_guide_kw(),
                             )
                             prev_revised = st.session_state.get("revised_text")
                             if (
@@ -5509,6 +5686,7 @@ if mode == MODE_REVIEW:
                         masked_findings,
                         apply_mask(entry_major(b), bpost_map),
                         api_key,
+                        **_review_guide_kw(),
                     )
                     return remove_mask(revised, bpost_map), ""
                 except Exception as e:
@@ -6343,6 +6521,7 @@ else:
                 "observations": masked_observations,
                 "previous_year": masked_prev,
             }
+            _s_guide_on = _guide_on_now()
 
             def _single_draft_job(_idx: int = 0) -> tuple[str, str, str]:
                 """(복원된 초안, 오류, 자동 다듬기 안내). 다듬기는 같은 스레드에서 실행."""
@@ -6359,15 +6538,28 @@ else:
                         observations=masked_observations,
                         **prev_kw,
                     )
+                    # 결정적 점검 → 위반이 있으면 1회 수정(창체·행특 생성과 같은 검사)
+                    gen_real = fix_seteuk_draft(
+                        remove_mask(gen_text, sdraft_map),
+                        key=api_key,
+                        bmap=sdraft_map,
+                        context=draft_context,
+                        target_len=target_len,
+                        subject=subject,
+                        limit=neis_limit,
+                        words=custom_words,
+                        guide_on=_s_guide_on,
+                    )
                 except Exception as e:
                     return ("", safe_error(e), "")
                 pol = auto_polish_text(
-                    remove_mask(gen_text, sdraft_map),
+                    gen_real,
                     api_key,
                     limit_chars=neis_limit or None,
                     custom_words=custom_words,
                     mask_map=sdraft_map,
                     enabled=auto_polish,
+                    guide_mode=schoolguide.mode_for_category(draft_category),
                 )
                 return (pol["text"], "", pol["note"])
 
@@ -6450,12 +6642,26 @@ else:
         draft_step = 3 if variants else 2  # 버전 비교가 위에 있으면 번호를 이어 간다
         render_step(draft_step, "생성된 세특 초안")
         render_guide_applied()
+        st.caption(f"🧑‍🏫 {AI_DRAFT_NOTICE}")
 
         # key 있는 편집칸: 교사가 고친 내용이 분량·점검·다운로드·재생성에 반영된다.
         draft = editable_text("draft_text", "draft_edit", DRAFT_EDIT_LABEL, 280)
         render_polish_note(st.session_state.get("draft_polish_note", ""))
+        render_ungrounded_modifiers(
+            draft, list((st.session_state.get("draft_context") or {}).values())
+        )
         render_undo_button("draft_text", "초안", "undo_draft")
         render_length_metrics(draft, neis_limit)
+        render_school_checks(
+            check_seteuk(
+                draft,
+                subject=subject,
+                limit_chars=neis_limit or 500,
+                source="\n".join([performance_text or "", observations_text or ""]),
+                custom_words=custom_words,
+                guide_active=_guide_on_now(),
+            )
+        )
         # 이 초안에 대한 확장 마스킹 맵 (분량 조절·품질·오탈자가 공유)
         # 생성 맵을 기준으로 삼아, 생성 때 탐지된 이름이 초안에 1번만 남아도 계속 가린다.
         draft_map, draft_auto = masked_ctx([draft, subject, major], base=draft_base_map())
@@ -6623,6 +6829,7 @@ else:
         st.divider()
         render_step(2, f"일괄 생성 결과 ({len(batch)}건)")
         render_guide_applied()
+        st.caption(f"🧑‍🏫 {AI_DRAFT_NOTICE}")
 
         ok = [b for b in batch if not b["error"]]
         failed = [b for b in batch if b["error"]]

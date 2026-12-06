@@ -74,7 +74,7 @@ def test_length_exceed_rejected_then_retry_accepted(fake):
     fake["outputs"] = [TOO_LONG, GOOD]
     res = gemini.polish_natural(REP, "k", limit_chars=500)
     assert res["changed"] and res["text"] == GOOD and res["calls"] == 2
-    assert "±8%" in fake["calls"][1][1]
+    assert "+8%" in fake["calls"][1][1]
 
 
 def test_section_limit_exceed_rejected(fake):

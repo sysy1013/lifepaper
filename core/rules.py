@@ -1086,9 +1086,10 @@ CLICHE_EXPRESSIONS = [
 
 
 # 한글 표기 원칙(기재요령 p.28)의 예외로 널리 쓰이는 영문 약어·단위
+# (OECD 같은 기관 약어는 기관명 금지 패턴 대상이라 넣지 않는다)
 ALLOWED_ENGLISH_TERMS = {
     "CEO", "PD", "UCC", "IT", "POP", "CF", "TV", "PAPS", "SNS", "PPT", "AI",
-    "OECD", "CD", "DVD", "GPS", "ID", "URL", "PDF", "USB", "VR", "AR", "IoT",
+    "CD", "DVD", "GPS", "ID", "URL", "PDF", "USB", "VR", "AR", "IoT",
     "km", "cm", "mm", "kg", "cc", "ml",
 }
 _ALLOWED_ENGLISH_UPPER = {t.upper() for t in ALLOWED_ENGLISH_TERMS}

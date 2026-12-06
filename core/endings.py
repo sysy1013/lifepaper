@@ -13,7 +13,7 @@ import math
 import re
 from collections import Counter
 
-from core.aitell import _ending, _ending_findings, _sentences, ai_tell_report
+from core.aitell import _ending, _ending_findings, _sentences, ai_tell_report, ungrounded_modifiers
 from core.rules import collect_style_issues, neis_bytes, rule_based_filter
 
 # 한글 음절 받침 번호 (유니코드 한글 음절 = 0xAC00 + (초성*21 + 중성)*28 + 종성)
@@ -212,15 +212,19 @@ def validate_polish(
     limit_chars: int | None = None,
     custom_words=None,
     tolerance: float = 0.08,
+    shrink_tolerance: float = 0.20,
     fact_before: str | None = None,
     fact_after: str | None = None,
+    source: str | None = None,
 ) -> dict:
     """AI가 다듬은 결과(after)를 원문(before)과 비교해 통과 여부를 정한다.
 
     규칙(하나라도 어기면 실패):
       a) 기재 금지 의심(rule_based_filter + custom_words) 낱말이 새로 생기지 않음(개수·집합 모두)
-      b) 글자 수 ±tolerance 이내, 한도(limit_chars 글자·limit_chars*3 NEIS Byte) 이내
+      b) 글자 수가 +tolerance 이하로 늘고 -shrink_tolerance 이하로 줄어듦(비대칭: 요약·평가
+         맺음 삭제로 짧아지는 것은 넉넉히 허용), 한도(limit_chars 글자·limit_chars*3 NEIS Byte) 이내
          (원문이 이미 한도를 넘었으면 원문보다 늘지 않음)
+      f) 원문(before)·입력 자료(source)에 없던 평가 부사·정도 수식어가 새로 생기지 않음
       c) AI 티가 나아짐: 점수가 오르지 않고, 원문에 '같은 어미 반복'이 있었으면 그 비율이 줄어듦,
          없었으면 점수가 줄어듦
       d) 숫자·따옴표/낫표 표현·마스킹 토큰·영문 낱말이 모두 남고 새 숫자가 없음
@@ -260,9 +264,12 @@ def validate_polish(
 
     # b) 분량·한도
     n_b, n_a = len(before), len(after)
-    allow = max(math.ceil(n_b * tolerance), 2)
-    if abs(n_a - n_b) > allow:
-        reasons.append(f"분량이 ±{int(tolerance * 100)}%를 벗어남({n_b}→{n_a}자)")
+    allow_up = max(math.ceil(n_b * tolerance), 2)
+    allow_down = max(math.ceil(n_b * shrink_tolerance), 2)
+    if n_a - n_b > allow_up:
+        reasons.append(f"분량이 +{round(tolerance * 100)}%를 넘게 늘어남({n_b}→{n_a}자)")
+    elif n_b - n_a > allow_down:
+        reasons.append(f"분량이 -{round(shrink_tolerance * 100)}%를 넘게 줄어듦({n_b}→{n_a}자)")
     if limit_chars:
         lim_b = int(limit_chars) * 3
         cap_chars = max(int(limit_chars), n_b)
@@ -272,9 +279,14 @@ def validate_polish(
                 f"한도 초과({n_a}자/{neis_bytes(after)}Byte, 한도 {limit_chars}자/{lim_b}Byte)"
             )
 
-    # c) AI 티 개선
+    # c) AI 티 개선 (입력에 없는 수식어를 지운 것도 개선으로 본다)
+    mods_fixed = bool(source) and len(ungrounded_modifiers(after, source)) < len(
+        ungrounded_modifiers(before, source)
+    )
     if a_score > b_score:
         reasons.append(f"AI 티 점수가 오름({b_score}→{a_score})")
+    elif mods_fixed:
+        pass
     elif bs["repeated"]:
         if not (as_["ratio"] < bs["ratio"] or not as_["repeated"]):
             reasons.append(
@@ -297,16 +309,29 @@ def validate_polish(
     if ea > eb:
         reasons.append(f"개조식이 아닌 종결이 늘어남({eb}→{ea}곳)")
 
+    # f) 근거 없는 평가 부사·수식어 (원문·입력 자료 어디에도 없던 말)
+    new_mods = ungrounded_modifiers(after, before + "\n" + (source or ""))
+    if new_mods:
+        reasons.append(
+            "원문·입력에 없던 평가 부사·수식어가 생김: " + ", ".join(f"「{w}」" for w in new_mods[:5])
+        )
+
     out["ok"] = not reasons
     return out
 
 
-def needs_polish(text: str, min_score: int = 30) -> bool:
-    """자동 다듬기 대상: '같은 어미 반복'이 있거나 AI 티 점수가 min_score 이상."""
+def needs_polish(text: str, min_score: int = 30, source: str | None = None) -> bool:
+    """자동 다듬기 대상: '같은 어미 반복'·역량형/요약형 맺음이 있거나, AI 티 점수가 min_score
+    이상이거나, 입력 자료(source)에 없는 평가 부사·수식어가 있음."""
     if not (text or "").strip():
         return False
     rep = ai_tell_report(text)
-    return any(f["kind"] == "repeated_ending" for f in rep["findings"]) or rep["score"] >= min_score
+    kinds = {f["kind"] for f in rep["findings"]}
+    return (
+        bool(kinds & {"repeated_ending", "summary_closing"})
+        or rep["score"] >= min_score
+        or bool(ungrounded_modifiers(text, source))
+    )
 
 
 def change_summary(v: dict) -> str:

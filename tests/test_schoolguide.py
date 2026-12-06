@@ -394,22 +394,54 @@ def test_app_hides_toggle_when_no_guide(make_app):
     assert "본교 지침" not in _ui_text(at)
 
 
-def test_app_toggle_default_on_with_caption_and_viewer(make_app, synth):
+def _all_ui_text(at) -> str:
+    """markdown·caption·expander 라벨·위젯 help까지 화면에 그려질 수 있는 모든 글."""
+    parts = [_ui_text(at)]
+    for coll in (at.toggle, at.button, at.text_area, at.text_input, at.selectbox, at.radio,
+                 at.checkbox, at.number_input):
+        for w in coll:
+            parts += [str(getattr(w, "label", "")), str(getattr(w, "help", "") or "")]
+    return " ".join(parts)
+
+
+def test_app_toggle_default_on_with_caption_and_no_viewer(make_app, synth):
     at = make_app()
     assert not at.exception
     tg = _toggle(at)
     assert tg and tg[0].value is True and "본교 지침 반영" in str(tg[0].label)
-    txt = _ui_text(at)
+    txt = _all_ui_text(at)
     assert "지침 요약이 Gemini(외부 서버)로 전송됩니다. 학교명은 제외됩니다." in txt
-    assert "본교 지침 보기" in txt
-    assert f"{MARK}-COMMON" in txt  # 인증된 세션의 펼침에서만 보인다
+    assert "본교 지침 보기" not in txt  # 보기 펼침은 없앴다
+    assert MARK not in txt  # 지침 본문은 화면 어디에도(markdown·caption·expander·help) 없다
 
 
-def test_app_viewer_strips_preset_school_name(make_app, synth):
+def test_app_never_renders_guide_even_with_preset(make_app, synth):
     at = make_app(state={"preset_school_names": "가상학교"})
     assert not at.exception
-    txt = _ui_text(at)
-    assert f"{MARK}-COMMON" in txt and f"{MARK}-SCHOOL" not in txt
+    assert MARK not in _all_ui_text(at)
+    assert not [e for e in at.expander if "본교 지침" in str(e.label)]
+
+
+def test_app_free_key_flag_blocks_guide(make_app, synth, rec):
+    """PAID_KEY를 명시적으로 false로 두면 토글이 꺼지고 지침을 보내지 않는다(캡션으로 알림)."""
+
+    def go():
+        from streamlit.testing.v1 import AppTest
+
+        at = AppTest.from_file(_APP_PY, default_timeout=180)
+        at.secrets["GEMINI_API_KEY"] = FAKE_KEY
+        at.secrets["PAID_KEY"] = False
+        at.session_state["auth_ok"] = True
+        at.run()
+        _gen_activity(at)
+        return at
+
+    at = _in_root(go)
+    assert not at.exception
+    assert "무료 키 설정" in _ui_text(at)
+    assert rec.calls
+    for sys_p, _c in rec.calls:
+        assert MARK not in sys_p and schoolguide.GUIDE_TAG_OPEN not in sys_p
 
 
 def test_app_unauthenticated_shows_no_guide(make_app, synth):
@@ -496,20 +528,23 @@ def test_workfile_and_exports_never_contain_guide(synth):
 
 
 # ── 저장소 보호 ──
-# 실제 지침의 긴 줄(30자 이상) 일부의 SHA-256 앞 24자리. 본문은 저장소에 없고 해시만 둔다.
-GUIDE_LINE_HASHES = frozenset(
-    {
-        "b8c09ef2f8acdf522372adc0", "4a39d16bbb30f1bef8df7251", "a3458eb4884d9887ca2c73ee",
-        "503fa228aee498a79375cab9", "115023cf3fd09d85242e66c7", "f1333ac1b60ca5aa20efd0ed",
-        "0f1516052cd038398d24b73a", "9f1d2203731e688ee5dc979f", "c1db4f39ff35583fe52035c3",
-        "492f370b4078c03eb43e2ba8", "fce9a0cb7ef8fcc4810b3002", "2ae43721747e190cd7f2522c",
-        "aef84daa182b80c9de26e585", "2a08846508533be1c4ef2f2f", "9bf620011a92d9738979d09f",
-        "e22d240255e9221233afdbb9", "1d1706312f5ce20fdb5fb8e7", "3f901d2c064fbd3dd64d629c",
-        "6c61e6750a87dac1c041489b", "59b1b0803e0a4f6665d0fccd", "ba7b878f9efa3c3c4621abcb",
-        "3aa2dd94880b59c0ed6a89b2", "f1bdb82b63715e8451aa5933", "e5db35cb0ff3afebe187f977",
+# 학교 지역명(UTF-8 hex)·실제 지침 줄 해시는 공개 저장소에 두지 않는다 — 로컬 private/guard_hashes.json
+# (gitignore)에서 읽는다. 파일이 없으면(CI·다른 PC) 해당 검사는 건너뛴다.
+_GUARD_FILE = os.path.join(ROOT, "private", "guard_hashes.json")
+
+
+def _guard() -> dict:
+    import json
+
+    try:
+        with open(_GUARD_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        pytest.skip("private/guard_hashes.json 없음 — 로컬 전용 검사")
+    return {
+        "tokens": [bytes.fromhex(h) for h in data.get("school_tokens_hex") or [] if h],
+        "hashes": frozenset(data.get("guide_line_hashes") or []),
     }
-)
-_SCHOOL_TOKEN = bytes.fromhex("ed998dec84b1")  # 학교 지역명 2글자(UTF-8) — 원문을 코드에 두지 않음
 
 
 def _tracked_files() -> list[str]:
@@ -533,6 +568,8 @@ def test_no_private_files_tracked():
 
 
 def test_tracked_files_have_no_school_name_or_guide_lines():
+    guard = _guard()
+    tokens, hashes = guard["tokens"], guard["hashes"]
     bad_name, bad_line = [], []
     for rel in _tracked_files():
         path = os.path.join(ROOT, rel)
@@ -541,7 +578,8 @@ def test_tracked_files_have_no_school_name_or_guide_lines():
                 data = f.read()
         except OSError:
             continue
-        if _SCHOOL_TOKEN in data:
+        # 원문 바이트뿐 아니라 hex 표기(예전 테스트 상수 형태)도 추적 파일에 없어야 한다.
+        if any(t in data or t.hex().encode("ascii") in data.lower() for t in tokens):
             bad_name.append(rel)
         try:
             text = data.decode("utf-8")
@@ -549,7 +587,7 @@ def test_tracked_files_have_no_school_name_or_guide_lines():
             continue
         for ln in text.splitlines():
             s = ln.strip()
-            if len(s) >= 30 and hashlib.sha256(s.encode("utf-8")).hexdigest()[:24] in GUIDE_LINE_HASHES:
+            if len(s) >= 30 and hashlib.sha256(s.encode("utf-8")).hexdigest()[:24] in hashes:
                 bad_line.append(rel)
                 break
     assert not bad_name, f"학교 지역명이 든 추적 파일: {bad_name}"

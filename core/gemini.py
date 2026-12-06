@@ -10,10 +10,10 @@ import threading
 import time
 
 from core import schoolguide as _sg
-from core.aitell import HUMANIZE_RULES, ai_tell_report
+from core.aitell import HUMANIZE_RULES, STYLE_CONTRAST_BLOCK, ai_tell_report, ungrounded_modifiers
 from core.masking import apply_mask, remove_mask
 from core.review import merge_findings, rule_findings_for_review, unmask_findings
-from core.rules import HINT_TO_CATEGORY, neis_bytes, rule_based_filter
+from core.rules import HINT_TO_CATEGORY, fix_tilde_ranges, neis_bytes, rule_based_filter
 from core.security import sanitize_exception
 from core.textclean import clean_ai_text, strip_invisible
 
@@ -391,7 +391,7 @@ def _wrap_sections(sections: list[str]) -> str:
 ENDING_RULES = """[종결 어미 원칙 — 종결 어미에 관해서는 위 문장 원칙보다 이 원칙이 우선]
 1. 어미는 문장의 뜻에 맞춰 고른다.
    - 학생이 한 행동·사실: ~조사함, ~제작함, ~발표함, ~정리함처럼 한 일을 드러내는 동사로 맺는다.
-   - 교사의 관찰 평가: ~드러남, ~보임으로 맺되 두 어미를 합쳐 글 전체에서 2번 이하로만 쓴다.
+   - 관찰한 장면·변화를 주어로 ~드러남, ~보임을 쓸 수 있으나 두 어미를 합쳐 글 전체에서 1번 이하로 쓴다. 역량·능력·자질·면모·자세·소양을 주어로 한 평가 문장(~하는 역량이 드러남)은 쓰지 않는다.
    - 상태·성격: ~임으로 맺는다.
 2. 같은 종결 어미가 전체 문장 수의 40% 이상을 차지하지 않게 하고, 같은 어미로 끝나는 문장을 두 번 연달아 쓰지 않는다.
 3. '돋보임', '인상적임'은 쓰지 않는다."""
@@ -442,6 +442,28 @@ def _is_rate_limit_error(e: Exception) -> bool:
 
 
 def _gemini_text(
+    model, prompt: str, max_attempts: int = 3, *, model_name: str | None = None
+) -> str:
+    """_gemini_text_raw + 본교 지침 유출 차단(core.guideleak).
+
+    본교 지침이 켜진 호출이면 결과(폴백 모델 결과 포함, JSON이면 문자열 필드마다)에 지침 문구가
+    섞였는지 보고, 섞였으면 버리고 '지침 문구를 쓰지 말 것'을 붙여 1회 다시 부른다.
+    그래도 섞이면 GuideLeakError(ValueError 아님 — JSON 파싱 재시도에 섞이지 않음).
+    """
+    from core import guideleak
+
+    text = _gemini_text_raw(model, prompt, max_attempts, model_name=model_name)
+    guide = guideleak.active_guide()
+    if not guide or not guideleak.detect(text, guide, prompt):
+        return text
+    retry = guideleak.retry_prompt(prompt)
+    text = _gemini_text_raw(model, retry, max_attempts, model_name=model_name)
+    if guideleak.detect(text, guide, prompt):
+        raise guideleak.GuideLeakError()
+    return text
+
+
+def _gemini_text_raw(
     model, prompt: str, max_attempts: int = 3, *, model_name: str | None = None
 ) -> str:
     """generate_content를 재시도(지수 백오프)와 함께 호출하고 본문 텍스트를 반환한다.
@@ -807,14 +829,19 @@ def rewrite_with_gemini(
     api_key: str,
     *,
     model: str | None = None,
+    guide_mode: str | None = None,
 ) -> str:
     """검토 결과(위반 목록)를 반영한 수정본 전문을 생성한다.
 
     1차 수정본에 규칙 기반 검사(rule_based_filter)로 걸리는 금지 표현이 남아있으면,
     해당 표현을 알려주고 한 번 더 수정을 요청한다(2차 시도).
+    guide_mode: 본교 지침 발췌 모드(행특 등, 없으면 공통).
     """
     llm = _new_model(
-        api_key, _sg.with_guide(REWRITE_SYSTEM_PROMPT, _sg.MODE_COMMON), model=model, temperature=0.3
+        api_key,
+        _sg.with_guide(REWRITE_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
+        model=model,
+        temperature=0.3,
     )
     findings_lines = "\n".join(
         f"- 「{f['word']}」 (사유: {f['reason']}) → 추천: {f['suggestion_1']} / {f['suggestion_2']}"
@@ -892,13 +919,16 @@ def suggest_sentence_alternatives(
     api_key: str,
     *,
     model: str | None = None,
+    guide_mode: str | None = None,
 ) -> list[str]:
-    """검출된 문장 1개의 대안 문장(최대 2개, 정리됨). 호출부가 마스킹·복원·규칙 재검사를 맡는다."""
+    """검출된 문장 1개의 대안 문장(최대 2개, 정리됨). 호출부가 마스킹·복원·규칙 재검사를 맡는다.
+
+    guide_mode: 본교 지침 발췌 모드(행특 등, 없으면 공통)."""
     from core.alternatives import ALT_MAX, normalize_alternatives
 
     llm = _new_model(
         api_key,
-        _sg.with_guide(ALTERNATIVES_SYSTEM_PROMPT, _sg.MODE_COMMON),
+        _sg.with_guide(ALTERNATIVES_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
         model=model,
         temperature=0.4,
         json_mode=True,
@@ -1069,7 +1099,7 @@ DRAFT_SYSTEM_PROMPT = """너는 교육부 '학교생활기록부 기재요령'�
 3. 동기 → 과정 → 결과 순서로 쓰되, 입력 자료에 실제로 있는 단계만 쓴다.
    자료에 없는 단계(특히 후속 활동, 느낀 점·배운 점)는 건너뛰고, 그 자리를 만들어 채우지 않는다.
 4. 학생의 희망 진로와 자연스럽게 연결하되, 특정 대학·기관명은 쓰지 않는다.
-   과도하게 진로와 엮지 말고 해당 과목에 대한 역량이 드러나도록 쓴다.
+   과도하게 진로와 엮지 않는다. 과목 역량은 역량이라는 낱말로 이름 붙이지 말고 학생이 고른 방법·판단·고친 점으로 보이게 쓴다.
 5. '적극적으로 참여함', '성실한 태도', '최선을 다함' 같은 상투적 표현 대신
    구체적 행동과 산출물이 드러나는 서술을 사용한다.
 6. 다음 기재 금지 사항을 절대 포함하지 않는다:
@@ -1091,7 +1121,7 @@ DRAFT_SYSTEM_PROMPT = """너는 교육부 '학교생활기록부 기재요령'�
 [출력 규칙]
 - 완성된 세특 초안 본문만 출력한다. 제목, 인사말, 부가 설명, 마크다운 서식을 붙이지 않는다.
 
-""" + HUMANIZE_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
+""" + STYLE_CONTRAST_BLOCK + "\n\n" + HUMANIZE_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
 
 DRAFT_TEMPERATURE = 0.5  # 초안 생성·재생성 온도 (사실 고정성을 위해 0.7→0.5)
 
@@ -1100,7 +1130,7 @@ DRAFT_TEMPERATURE = 0.5  # 초안 생성·재생성 온도 (사실 고정성을 
 CATEGORY_GUIDES: dict[str, str] = {
     "세특": (
         "1. 동기 → 과정 → 결과 순서로 구성하되, 자료에 있는 단계만 쓴다.\n"
-        "2. 해당 과목에 대한 역량과 사고의 깊이가 드러나도록 서술한다.\n"
+        "2. 과목에서 보인 사고는 역량·깊이 같은 평가어 대신 학생이 고른 방법·판단·수정한 점으로 보여 준다.\n"
         "3. 진로와 자연스럽게 연결하되 과도하게 억지로 엮지 않는다."
     ),
     "자율·자치활동": (
@@ -1118,14 +1148,14 @@ CATEGORY_GUIDES: dict[str, str] = {
     "진로활동": (
         "1. 자기이해 → 진로 탐색 → 진로 설계의 흐름으로 구성한다.\n"
         "2. 진로 관련 활동에서의 능동성과 탐색 과정을 구체적으로 서술한다.\n"
-        "3. 탐색 과정에서 나타난 관심의 변화·확장을 담는다.\n"
+        "3. 자료에 적혀 있을 때만 관심의 변화·확장을 담는다.\n"
         "4. 특정 대학·직업을 단정 짓지 말고 열린 탐색의 관점으로 쓴다."
     ),
     "행동특성 및 종합의견": (
         "1. 담임 교사가 1년간 종합 관찰한 시점에서 서술한다.\n"
         "2. 인성·학업 태도·대인 관계·성장 변화를 종합적으로 담는다.\n"
         "3. 장점 중심으로 쓰되 근거 있는 구체적 사례를 함께 제시한다.\n"
-        "4. 추천서에 준하는 신뢰성 있는 서술로, 막연한 칭찬을 지양한다."
+        "4. 막연한 칭찬 대신 근거 사례로 신뢰를 준다."
     ),
 }
 
@@ -1466,15 +1496,17 @@ def adjust_length_with_gemini(
     *,
     retry: bool = True,
     model: str | None = None,
+    guide_mode: str | None = None,
 ) -> str:
     """본문을 목표 글자 수(공백 포함)에 맞게 조절한다. retry면 크게 벗어날 때 1회 재조정.
 
     글을 줄이고 늘리는 단순 편집이라 사고(thinking)를 끈다(켜면 호출당 수십 초 걸림).
     core.length.adjust_to_target이 결과를 직접 재어 재시도하므로 그쪽에서는 retry=False로 부른다.
+    guide_mode: 본교 지침 발췌 모드(행특 등, 없으면 공통).
     """
     llm = _new_model(
         api_key,
-        _sg.with_guide(ADJUST_SYSTEM_PROMPT, _sg.MODE_COMMON),
+        _sg.with_guide(ADJUST_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
         model=model,
         temperature=0.3,
         thinking=False,
@@ -1663,6 +1695,13 @@ ACTIVITY_AI_NOTICE = (
     "AI 초안입니다. 2026 기재요령 p.19에 따라 그대로 입력할 수 없으며, 학생의 실제 수행과 다른 "
     "허위·과장 여부와 기재요령 유의사항 준수 여부를 교사가 최종 확인해야 합니다."
 )
+# 세특 결과에도 붙이는 짧은 안내(창체·행특은 ACTIVITY_AI_NOTICE)
+AI_DRAFT_NOTICE = "AI 생성 초안 — 허위·과장 확인 후 입력"
+# 행특 + 본교 지침 켜짐 + 누가기록 근거 없음 → 사용자 프롬프트 끝에 붙인다(지침 본문 아님).
+BEHAVIOR_NO_EVIDENCE_NOTE = (
+    "[누가기록 근거 없음]\n이번 자료에는 누가기록 근거가 없으므로 부정적 행동특성(산만·지각·미제출·다툼·"
+    "소극적 태도 등)은 쓰지 않는다. 관찰된 긍정적 특성과 성장만 쓴다."
+)
 
 
 def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
@@ -1675,10 +1714,12 @@ def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
         get_section,
         guide_lines,
     )
+    from core.activities import assert_school_allowed
     from core.aitell import NATURAL_STYLE_RULES
 
     sec = get_section(section)
     limit = effective_limit_chars(sec, inputs)
+    assert_school_allowed(sec, inputs)  # 본교 지침 켜짐 + 자율동아리 → ActivityNotAllowed
     guide = "\n".join(f"- {g}" for g in guide_lines(sec))
     forbidden = "\n".join(f"- {h}" for h in forbidden_hints(sec))
     parts = [
@@ -1690,6 +1731,8 @@ def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
         HUMANIZE_RULES,
         ENDING_RULES,
     ]
+    # 본교 지침이 켜져 있으면 자율동아리는 위 assert_school_allowed에서 막혀 여기 오지 않는다
+    # (지침의 '자율동아리 미기재'와 30자 소개 특칙이 한 프롬프트에 같이 들어가지 않음).
     if limit == SELF_CLUB_LIMIT_CHARS:
         parts.append(
             f"[자율동아리 특칙]\n{CLUB_TYPE_SELF}는 동아리명을 포함해 {SELF_CLUB_LIMIT_CHARS}자 이내의 "
@@ -1761,9 +1804,14 @@ def generate_activity_draft(
     system_prompt = build_activity_system_prompt(sec, inputs)  # 스포츠클럽이면 여기서 예외
     system_prompt = _sg.with_guide(system_prompt, _sg.mode_for_section(sec))
     user_prompt = build_activity_user_prompt(sec, inputs, major, style_examples, target_len)
+    guide_mode = _sg.mode_for_section(sec)
+    if guide_mode == _sg.MODE_BEHAVIOR and _sg.is_active() and not str(
+        (inputs or {}).get("evidence") or ""
+    ).strip():
+        user_prompt += "\n\n" + BEHAVIOR_NO_EVIDENCE_NOTE
     llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
 
-    text = clean_ai_text(_gemini_text(llm, user_prompt))
+    text = fix_tilde_ranges(clean_ai_text(_gemini_text(llm, user_prompt)))
     check = check_draft(sec, text, inputs, custom_words)
     problems = violation_lines(check)
     repaired = False
@@ -1775,7 +1823,7 @@ def generate_activity_draft(
             "위 문제를 모두 고친 초안 본문만 출력하라. 금지 표현은 일반적인 표현으로 바꾸거나 빼고, "
             "입력 자료에 없는 사실은 추가하지 않는다."
         )
-        text = clean_ai_text(_gemini_text(llm, repair_prompt))
+        text = fix_tilde_ranges(clean_ai_text(_gemini_text(llm, repair_prompt)))
         check = check_draft(sec, text, inputs, custom_words)
         problems = violation_lines(check)
         repaired = True
@@ -1786,6 +1834,8 @@ def generate_activity_draft(
         custom_words=custom_words,
         enabled=AUTO_DIVERSIFY if auto_diversify is None else auto_diversify,
         model=model,
+        source=_inputs_source(inputs),
+        guide_mode=guide_mode,
     )
     if pol["changed"]:
         text = pol["text"]
@@ -1852,6 +1902,8 @@ def generate_activity_draft_masked(
         mask_map=mask_map,
         enabled=enabled,
         model=model,
+        source=_inputs_source(inputs),
+        guide_mode=_sg.mode_for_section(section),
     )
     if pol["changed"]:
         text = pol["text"]
@@ -1873,7 +1925,15 @@ def generate_activity_draft_masked(
 # 판별기 회피 보장이 아니며, 최종 확인은 교사 몫(2026 기재요령 p.19).
 # ──────────────────────────────────────────────
 AUTO_DIVERSIFY = True  # 초안 생성 뒤 자동 다듬기 기본값 (UI 토글·인자로 끌 수 있음)
-POLISH_TOLERANCE = 0.08
+
+
+def _inputs_source(inputs: dict | None) -> str:
+    """입력 폼 값(문자열만)을 이어 '근거 없는 수식어' 판정용 원자료로 쓴다(전송하지 않음)."""
+    return "\n".join(v for v in (inputs or {}).values() if isinstance(v, str) and v.strip())
+
+
+POLISH_TOLERANCE = 0.08  # 늘어나는 쪽 허용치
+POLISH_SHRINK_TOLERANCE = 0.20  # 줄어드는 쪽 허용치(요약·평가 맺음 삭제 몫)
 POLISH_SKIPPED_NOTE = "어미 자동 다양화 생략(검증 실패)"
 POLISH_ERROR_NOTE = "어미 자동 다양화 생략(AI 호출 실패)"
 
@@ -1885,15 +1945,23 @@ POLISH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 학교�
 2. 새로운 사실(활동·수치·역할·기간·산출물·결과·감정)을 절대 더하지 않는다. 없는 내용으로 빈자리를 채우지 않는다.
 3. 개조식 명사형 종결을 유지한다(~함, ~음, ~임, ~됨, ~보임, ~드러남, ~기록함, '~한 점이 눈에 띔' 같은 명사구 맺음). '~했다', '~한다', '~입니다' 같은 서술형 종결을 쓰지 않는다.
 4. 같은 종결 어미가 이어지면 아래 [종결 어미 원칙]에 따라 내용에 맞는 다른 동사로 바꿔 맺는다. 뜻이 그대로일 때만 두 문장을 합치거나 한 문장을 나눈다.
-5. 분량은 원문 글자 수의 ±8% 안에서 유지하고, 주어진 글자·NEIS Byte 한도를 넘지 않는다.
-6. 기재 금지 표현을 새로 만들지 않는다. 학생 이름·1인칭·2인칭·인칭 대명사를 쓰지 않는다.
+5. 분량은 원문 글자 수보다 8%를 넘게 늘리지 않고 20%를 넘게 줄이지 않으며, 주어진 글자·NEIS Byte 한도를 넘지 않는다. 요약·평가 맺음 문장을 지워 짧아지는 것은 괜찮다.
+6. 기재 금지 표현을 새로 만들지 않는다. 학생 이름·1인칭·2인칭·인칭 대명사를 쓰지 않는다. 원문에 없는 평가 부사·수식어를 새로 넣지 않는다.
 7. 마크다운·글머리표·번호·제목·설명 없이 다듬은 본문만 출력한다.
 
 """ + HUMANIZE_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
 
 
-def _polish_prompt(text: str, limit_chars: int | None, reasons: list[str] | None = None) -> str:
-    """전송용(마스킹된) 본문으로 다듬기 요청문을 만든다. 실패 사유는 숫자·마스킹 토큰만 담는다."""
+def _polish_prompt(
+    text: str,
+    limit_chars: int | None,
+    reasons: list[str] | None = None,
+    modifiers: list[str] | None = None,
+) -> str:
+    """전송용(마스킹된) 본문으로 다듬기 요청문을 만든다. 실패 사유는 숫자·마스킹 토큰만 담는다.
+
+    modifiers: 입력 자료에 없는 평가 부사·수식어(고정 어휘 목록에서만 나오므로 개인정보 없음).
+    """
     from core.endings import ending_stats
 
     rep = ai_tell_report(text or "")
@@ -1904,8 +1972,20 @@ def _polish_prompt(text: str, limit_chars: int | None, reasons: list[str] | None
     if limit_chars:
         parts.append(f"[한도]\n{int(limit_chars)}자 이내, {int(limit_chars) * 3}Byte 이내")
     parts.append(
-        f"[허용 분량]\n{int(len(text) * (1 - POLISH_TOLERANCE))}~{int(len(text) * (1 + POLISH_TOLERANCE))}자"
+        f"[허용 분량]\n{int(len(text) * (1 - POLISH_SHRINK_TOLERANCE))}~"
+        f"{int(len(text) * (1 + POLISH_TOLERANCE))}자 (늘리기는 +8%까지, 요약·평가 맺음을 지워 줄이기는 -20%까지)"
     )
+    if modifiers:
+        parts.append(
+            "[입력 자료에 없는 수식어 — 지울 것]\n"
+            + ", ".join(f"「{w}」" for w in modifiers)
+            + " — 이 낱말은 지우고 다른 평가어나 새 내용으로 바꾸지 않는다."
+        )
+    if any(f["kind"] == "summary_closing" for f in rep["findings"]):
+        parts.append(
+            "[맺음 문장]\n앞 내용을 묶어 평가·요약하는 마지막 문장은 지운다. "
+            "그 자리를 새 내용으로 채우지 말고 바로 앞 사실 문장으로 끝낸다."
+        )
     if st["top_count"]:
         parts.append(
             f"[현재 종결 어미]\n「~{st['top']}」 {st['top_count']}/{st['sentences']}문장 — 내용에 맞게 다양하게 바꿀 것"
@@ -1930,11 +2010,17 @@ def polish_natural(
     custom_words: list[str] | None = None,
     mask_map: list[tuple[str, str]] | None = None,
     model: str | None = None,
+    source: str | None = None,
+    guide_mode: str | None = None,
 ) -> dict:
     """어미 다양화 + 상투어·번역투 완화를 Gemini 1회(검증 실패 시 사유를 붙여 1회 더)로 처리한다.
 
+    guide_mode: 본교 지침 발췌 모드(행특 'behavior' 등, 없으면 공통) — 항목별 본교 규칙 유지.
+
     text는 실제(복원된) 본문. mask_map이 있으면 마스킹해 보내고 결과를 복원한 뒤 검증한다
     (사실 토큰은 마스킹된 전송본끼리, 분량·금칙어·종결·AI 티는 복원본끼리 비교).
+    source(선택, 입력 자료 원문): 입력에 없는 평가 부사·수식어를 찾아 지우라고 알리고,
+    결과에 원문·입력에 없던 수식어가 새로 생기면 실패로 본다. source 자체는 전송하지 않는다.
     검증(core.endings.validate_polish)을 끝내 통과하지 못하면 원문을 그대로 돌려준다.
     첫 호출의 API 오류는 그대로 올린다(호출부가 safe_error로 표시). 재시도 호출 오류는 원문 유지.
     반환: {text, changed, before_stats, after_stats, note, calls, reasons}
@@ -1946,11 +2032,16 @@ def polish_natural(
     words = list(custom_words or []) + [w for w, _t in mask_map]
     sent = apply_mask(original, mask_map)
     llm = _new_model(
-        api_key, _sg.with_guide(POLISH_SYSTEM_PROMPT, _sg.MODE_COMMON), model=model, temperature=0.4
+        api_key,
+        _sg.with_guide(POLISH_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
+        model=model,
+        temperature=0.4,
     )
 
+    mods = ungrounded_modifiers(original, source)
+
     def attempt(reasons):
-        raw = clean_ai_text(_gemini_text(llm, _polish_prompt(sent, limit_chars, reasons)))
+        raw = clean_ai_text(_gemini_text(llm, _polish_prompt(sent, limit_chars, reasons, mods)))
         restored = remove_mask(raw, mask_map)
         v = validate_polish(
             original,
@@ -1958,8 +2049,10 @@ def polish_natural(
             limit_chars=limit_chars,
             custom_words=words,
             tolerance=POLISH_TOLERANCE,
+            shrink_tolerance=POLISH_SHRINK_TOLERANCE,
             fact_before=sent,
             fact_after=raw,
+            source=source,
         )
         return restored, v
 
@@ -1980,12 +2073,16 @@ def polish_natural(
         except Exception:
             pass
     if v["ok"]:
+        note = f"어미 자동 다양화 적용됨 ({change_summary(v)})"
+        n_b, n_a = len(original), len(out_text)
+        if n_a < n_b * (1 - POLISH_TOLERANCE):
+            note += f" · 요약·평가 맺음 등을 지워 {n_b}→{n_a}자로 줄어듦(빠진 사실이 없는지 확인)"
         return {
             "text": out_text,
             "changed": True,
             "before_stats": v["before_stats"],
             "after_stats": v["after_stats"],
-            "note": f"어미 자동 다양화 적용됨 ({change_summary(v)})",
+            "note": note,
             "calls": calls,
             "reasons": [],
         }
@@ -2021,18 +2118,27 @@ def auto_polish_text(
     mask_map: list[tuple[str, str]] | None = None,
     enabled: bool = True,
     model: str | None = None,
+    source: str | None = None,
+    guide_mode: str | None = None,
 ) -> dict:
     """초안 생성 직후 자동 다듬기. 대상이 아니거나 꺼져 있으면 호출하지 않는다(calls=0).
 
+    guide_mode: 본교 지침 발췌 모드(polish_natural로 전달, 없으면 공통).
+
+    source(선택, 입력 자료): 입력에 없는 평가 부사·수식어가 있으면 다듬기 대상으로 보고 지우게 한다.
     예외를 올리지 않는다: API 오류는 원문 유지 + POLISH_ERROR_NOTE (오류 문구는 싣지 않음).
     반환: {text, changed, note, calls}
     """
     from core.endings import needs_polish
 
-    if not enabled or not (api_key or "").strip() or not needs_polish(text):
+    if not enabled or not (api_key or "").strip() or not needs_polish(text, source=source):
         return {"text": text, "changed": False, "note": "", "calls": 0}
     try:
         extra = {"model": model} if model else {}
+        if source:
+            extra["source"] = source
+        if guide_mode:
+            extra["guide_mode"] = guide_mode
         res = polish_natural(
             text,
             api_key,

@@ -12,6 +12,7 @@
 'inferred' 표시가 붙은 항목은 원문 문구를 직접 적용한 것이 아니라 취지에서 추론한 것이다.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from core.rules import RULE_PATTERNS, collect_style_issues, neis_bytes, rule_based_filter
@@ -175,6 +176,11 @@ _BEHAVIOR = ActivitySection(
         InputField("traits", "행동특성 관찰", "1년간 학습·행동·인성 전반에서 지속적으로 관찰한 특성", True),
         InputField("episodes", "구체적 사례", "특성이 드러난 구체적 장면"),
         InputField("growth", "성장·발전 가능성", "학년 동안의 성장 정도·발전 가능성"),
+        InputField(
+            "evidence",
+            "누가기록 근거",
+            "부정적 특성을 쓸 때만: 날짜·장면이 적힌 누가기록(비워 두면 부정적 특성은 쓰지 않음)",
+        ),
     ),
     guide=(
         Rule("학년 동안 지속적으로 관찰한 행동특성을 바탕으로 학생을 총체적으로 이해할 수 있는 종합의견을 문장으로 쓴다", f"{GUIDE} p.158 제16조①"),
@@ -276,6 +282,21 @@ def effective_limit_chars(section, inputs: dict | None = None) -> int:
     return sec.limit_chars
 
 
+def is_self_club(section, inputs: dict | None) -> bool:
+    if get_section(section).key != "club":
+        return False
+    club_type = str((inputs or {}).get("club_type") or "").strip()
+    return club_type == CLUB_TYPE_SELF or club_type.startswith("자율")
+
+
+def assert_school_allowed(section, inputs: dict | None, guide_active: bool | None = None) -> None:
+    """본교 지침이 켜져 있으면 자율동아리 생성을 막는다(ActivityNotAllowed, AI 호출 전)."""
+    if is_self_club(section, inputs) and _guide_active(guide_active):
+        from core.schoolguide import SELF_CLUB_BLOCKED_MESSAGE
+
+        raise ActivityNotAllowed(SELF_CLUB_BLOCKED_MESSAGE)
+
+
 ADJUST_MIN_CHARS = 100  # 분량 조절 UI 글자 수 입력 기본 하한
 ADJUST_MAX_CHARS = 3000
 ADJUST_MIN_BYTES = 300  # 바이트 입력 기본 하한
@@ -308,8 +329,120 @@ def input_text_present(section, inputs: dict | None) -> bool:
     )
 
 
-def check_draft(section, text: str, inputs: dict | None = None, custom_words=None) -> dict:
-    """생성 결과 검사: 기재금지 패턴(core.rules) + 개조식 종결 + NEIS 한도(글자·Byte)."""
+# ── 항목별 NEIS 한도 (p.208, 한글 1자 = 3Byte) ──
+# 봉사·독서는 현재 작성 경로가 없어 한도표로만 둔다(검사 함수 neis_item_limit로 조회).
+NEIS_ITEM_LIMITS: dict[str, tuple[int, int]] = {
+    "behavior": (300, 900),
+    "autonomy": (500, 1500),
+    "club": (500, 1500),
+    "career": (500, 1500),
+    "subject": (500, 1500),
+    "self_club": (SELF_CLUB_LIMIT_CHARS, SELF_CLUB_LIMIT_CHARS * BYTES_PER_HANGUL),
+    "volunteer": (50, 150),
+    "reading": (250, 750),  # 독서: 공통 250자 (과목별 500자 표기는 교사 확인)
+}
+# 공통과목(1·2학기 세특을 합산 500자로 입력) — 과목명에 이 낱말이 있으면 합산 경고
+COMMON_SUBJECT_KEYWORDS = ("공통국어", "공통수학", "공통영어", "통합사회", "통합과학", "한국사", "과학탐구실험")
+COMMON_SUBJECT_WARNING = "공통과목은 1·2학기 세특을 합산 500자(1500Byte) 이내로 입력합니다 — 학기별 분량 교사 확인"
+
+
+def neis_item_limit(item: str) -> tuple[int, int]:
+    """(글자, Byte) 한도. 알 수 없는 항목은 세특 기준."""
+    return NEIS_ITEM_LIMITS.get(item, NEIS_ITEM_LIMITS["subject"])
+
+
+def is_common_subject(subject: str) -> bool:
+    s = "".join(str(subject or "").split())
+    return any(k in s for k in COMMON_SUBJECT_KEYWORDS)
+
+
+# ── 본교 지침 검사(결정적, 지침 본문을 쓰지 않음) ──
+SELF_CLUB_WORD = "자율동아리"
+SCHOOL_SELF_CLUB_REASON = "본교 지침: 자율동아리는 기재하지 않음 → 해당 내용 삭제"
+SCHOOL_NEGATIVE_REASON = "본교 지침: 누가기록 근거 없는 부정적 행동특성 → 빼거나 성장 중심 표현으로"
+NEGATIVE_TRAIT_RE = re.compile(
+    r"산만|불성실|미제출|다툼|다투|소극적|무단|태만|나태|무책임|반항|무례|폭언|게으르|"
+    r"지각(?!\s*(?:변동|판|운동|능력|심리|과정))|결석이\s*잦|불량"
+)
+
+
+def negative_traits(text: str) -> list[str]:
+    return list(dict.fromkeys(m.group() for m in NEGATIVE_TRAIT_RE.finditer(text or "")))
+
+
+def school_issues(section_key: str | None, text: str, inputs: dict | None, guide_active: bool) -> list[dict]:
+    """본교 결정 위반(지침이 켜졌을 때만): 자율동아리 기재, 근거 없는 부정적 행동특성(행특)."""
+    if not guide_active:
+        return []
+    out: list[dict] = []
+    if SELF_CLUB_WORD in (text or ""):
+        out.append({"rule_id": "school_self_club", "word": SELF_CLUB_WORD, "reason": SCHOOL_SELF_CLUB_REASON})
+    if section_key == "behavior" and not str((inputs or {}).get("evidence") or "").strip():
+        for w in negative_traits(text):
+            out.append({"rule_id": "school_negative", "word": w, "reason": SCHOOL_NEGATIVE_REASON})
+    return out
+
+
+def format_issues(text: str) -> list[dict]:
+    """특수문자·물결표·문단 번호 + 영문 표기(한글 표기 원칙) — 수정 루프 대상."""
+    from core.rules import _check_english_usage_issues, _check_special_characters_issues
+
+    out = []
+    for i in _check_special_characters_issues(text or "")[0] + _check_english_usage_issues(text or "")[0]:
+        out.append({"rule_id": i["rule_id"], "word": i["word"], "reason": i["problem"]})
+    return out
+
+
+_OFFICER_RE = re.compile(r"부회장|부반장|회장|반장|대의원|임원")
+_OFFICER_SCOPE_RE = re.compile(r"(?:전교|학년|학급)\s*(?:학생회?\s*)?$")
+_TENURE_RE = re.compile(
+    r"^\s*\(\s*(\d{4}\.\s?\d{2}\.\s?\d{2}\.)\s*-\s*(\d{4}\.\s?\d{2}\.\s?\d{2}\.)\s*\)"
+)
+OFFICER_WARNING = (
+    "임원 표기 교사 확인: '전교·학년·학급 + 직책(YYYY.MM.DD.-YYYY.MM.DD.)' 형식이 아니거나 "
+    "재임기간이 입력 자료에 없음 — 「{word}」"
+)
+
+
+def officer_warnings(text: str, source: str = "") -> list[str]:
+    """임원 낱말이 (전교|학년|학급)+직책+(재임기간) 형식이고 기간이 입력 자료에 있는지 (경고만)."""
+    text = text or ""
+    src = "".join(str(source or "").split())
+    out: list[str] = []
+    for m in _OFFICER_RE.finditer(text):
+        scope_ok = bool(_OFFICER_SCOPE_RE.search(text[max(0, m.start() - 8) : m.start()]))
+        t = _TENURE_RE.match(text[m.end() : m.end() + 40])
+        dates_ok = bool(t) and all("".join(d.split()) in src for d in t.groups())
+        if not (scope_ok and dates_ok):
+            w = OFFICER_WARNING.format(word=m.group())
+            if w not in out:
+                out.append(w)
+    return out
+
+
+def _source_text(inputs: dict | None) -> str:
+    return "\n".join(str(v) for v in (inputs or {}).values() if isinstance(v, str))
+
+
+def _guide_active(guide_active) -> bool:
+    if guide_active is not None:
+        return bool(guide_active)
+    try:
+        from core import schoolguide
+
+        return schoolguide.is_active()
+    except Exception:
+        return False
+
+
+def check_draft(
+    section, text: str, inputs: dict | None = None, custom_words=None, *, guide_active: bool | None = None
+) -> dict:
+    """생성 결과 검사: 기재금지 패턴(core.rules) + 개조식 종결 + 특수문자·영문 + 본교 결정 + NEIS 한도.
+
+    guide_active(None이면 현재 호출 문맥의 본교 지침 켜짐 여부): 본교 결정 검사를 넣을지.
+    warnings(임원 표기)는 교사 확인용이라 수정 요청(violation_lines)에는 넣지 않는다.
+    """
     sec = get_section(section)
     limit_chars = effective_limit_chars(sec, inputs)
     limit_bytes = limit_chars * BYTES_PER_HANGUL
@@ -324,6 +457,9 @@ def check_draft(section, text: str, inputs: dict | None = None, custom_words=Non
     return {
         "findings": findings,
         "style_endings": style,
+        "format": format_issues(text),
+        "school": school_issues(sec.key, text, inputs, _guide_active(guide_active)),
+        "warnings": officer_warnings(text, _source_text(inputs)),
         "chars": len(text or ""),
         "bytes": b,
         "limit_chars": limit_chars,
@@ -332,9 +468,49 @@ def check_draft(section, text: str, inputs: dict | None = None, custom_words=Non
     }
 
 
+def check_seteuk(
+    text: str,
+    *,
+    subject: str = "",
+    limit_chars: int = 500,
+    source: str = "",
+    custom_words=None,
+    guide_active: bool | None = None,
+) -> dict:
+    """세특 초안 검사(check_draft와 같은 모양): 소논문 실적 포함 기재금지 + 종결 + 특수문자·영문 +
+    본교 결정(자율동아리) + NEIS 한도 + 공통과목 합산 경고 + 임원 표기 경고."""
+    limit_chars = int(limit_chars or NEIS_ITEM_LIMITS["subject"][0])
+    b = neis_bytes(text or "")
+    warnings = officer_warnings(text, source)
+    if is_common_subject(subject):
+        warnings.append(COMMON_SUBJECT_WARNING)
+    return {
+        "findings": rule_based_filter(text or "", custom_words or [], include_hints=False),
+        "style_endings": [
+            i for i in collect_style_issues(text or "") if i.get("rule_id") == "style_ending"
+        ],
+        "format": format_issues(text),
+        "school": school_issues(None, text, None, _guide_active(guide_active)),
+        "warnings": warnings,
+        "chars": len(text or ""),
+        "bytes": b,
+        "limit_chars": limit_chars,
+        "limit_bytes": limit_chars * BYTES_PER_HANGUL,
+        "over_limit": b > limit_chars * BYTES_PER_HANGUL,
+    }
+
+
 def violation_lines(check: dict) -> list[str]:
-    """check_draft 결과 → 수정 요청에 넣을 위반 설명 줄."""
+    """check_draft·check_seteuk 결과 → 수정 요청에 넣을 위반 설명 줄."""
     lines = [f"「{f['word']}」 — {f['reason']}" for f in check["findings"]]
+    lines += [f"「{f['word']}」 — {f['reason']}" for f in check.get("school") or []]
+    fmt = check.get("format") or []
+    if fmt:
+        words = ", ".join(dict.fromkeys(f"「{f['word']}」" for f in fmt[:8]))
+        lines.append(
+            f"표기 문제 {len(fmt)}곳: {words} → 특수문자·물결표·번호 없이, 영문은 한글 표기로"
+            "(범위는 붙임표 '-')"
+        )
     if check["style_endings"]:
         words = ", ".join(f"「{i['word']}」" for i in check["style_endings"][:5])
         lines.append(f"개조식이 아닌 종결어미 {len(check['style_endings'])}곳: {words} → 명사형 어미로")

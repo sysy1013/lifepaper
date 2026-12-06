@@ -91,7 +91,7 @@ def test_validate_rejects_fact_change():
 def test_validate_rejects_length_and_limit():
     longer = GOOD + " 회의록을 정리하며 반 친구들의 의견 차이를 꼼꼼하게 비교한 점이 눈에 띔."
     v = validate_polish(REP, longer, limit_chars=500)
-    assert not v["ok"] and any("±8%" in r for r in v["reasons"])
+    assert not v["ok"] and any("+8%" in r for r in v["reasons"])
     v2 = validate_polish(REP, GOOD, limit_chars=100)
     assert not v2["ok"] and any("한도 초과" in r for r in v2["reasons"])
     # 원문이 이미 한도를 넘었으면 원문보다 늘지만 않으면 된다(한도 사유 없음)
