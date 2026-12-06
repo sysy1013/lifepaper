@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """공통 전송 게이트(render_risk_gate)·자동 마스킹 끔·모두 지우기 AppTest."""
 import os
+from _st_compat import state_keys
 _APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
@@ -91,7 +92,7 @@ def test_clear_all_removes_history_undo_and_cache(app):
     app.session_state["draft_text"] = "초안"
     app.run()
     app.button(key="clear_all").click().run()
-    left = set(app.session_state.filtered_state)
+    left = set(state_keys(app))
     assert "history" not in left or not app.session_state["history"]
     assert "_upload_text_cache" not in left
     assert not any(str(k).startswith(("_undo", "undo_")) for k in left)

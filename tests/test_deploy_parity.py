@@ -5,7 +5,7 @@
   CI(환경변수 CI 설정)에서는 설치 버전이 고정 버전과 정확히 같아야 한다.
 - app.py·core/*.py가 오류 없이 import 된다(AppTest 1회 실행 포함).
 - app.py·core/*.py가 쓰는 st.* API가 설치된 Streamlit에 모두 있다.
-  로컬(1.59)·CI(requirements 고정 1.62)에서 각각 돌아 지원 범위 1.59–1.62 양 끝을 덮는다.
+  로컬(1.59)·CI(requirements 고정 1.68)에서 각각 돌아 지원 범위 1.59–1.68 양 끝을 덮는다.
 - 이미 제거된 구 API(experimental_*, st.cache 등)를 쓰지 않는다.
 - .streamlit/config.toml 의 모든 옵션이 설치된 Streamlit에 존재한다. (secrets.toml은 열지 않는다)
 """
@@ -28,7 +28,7 @@ IMPORT_NAME = {
     "google-genai": "google.genai",
     "pillow": "PIL",
 }
-SUPPORTED_STREAMLIT = ((1, 59), (1, 62))
+SUPPORTED_STREAMLIT = ((1, 59), (1, 68))
 REMOVED_APIS = {
     "cache",  # st.cache (1.36 제거)
     "experimental_rerun",

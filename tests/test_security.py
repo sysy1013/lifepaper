@@ -2,6 +2,7 @@
 """키·개인정보 유출 방지 하드닝 테스트 (core/security.py, app.py 오류 표시, 저장소·디스크 정적 검사)."""
 
 import os
+from _st_compat import state_keys
 _APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 import re
 import shutil
@@ -191,7 +192,7 @@ def test_clear_all_removes_image_state():
         at.button(key="clear_all").click().run()
     finally:
         os.chdir(old)
-    leftover = [k for k in at.session_state.filtered_state if str(k).startswith("image_")]
+    leftover = [k for k in state_keys(at) if str(k).startswith("image_")]
     assert leftover == []
 
 

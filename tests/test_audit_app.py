@@ -5,6 +5,7 @@ Gemini 호출부(core.gemini.*)는 모두 가짜로 바꿔 실제 API는 부르�
 """
 import io
 import os
+from _st_compat import state_keys
 _APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
@@ -286,7 +287,7 @@ def test_self_eval_image_feeds_draft(make_app, monkeypatch):
     # 모두 지우기로 이미지 관련 세션 키가 사라진다.
     _run(at, lambda at: at.button(key="clear_all").click().run())
     for k in ("eval_image_transcript", "eval_image_previews", "_image_parts_cache"):
-        assert k not in at.session_state.filtered_state
+        assert k not in state_keys(at)
 
 
 def test_self_eval_image_transcribe_failure(make_app, monkeypatch):
@@ -306,7 +307,7 @@ def test_self_eval_image_transcribe_failure(make_app, monkeypatch):
     _run(at, go)
     assert not at.exception
     assert any("AI 응답을 받지 못했어요" in str(e.value) for e in at.error)
-    assert "eval_image_transcript" not in at.session_state.filtered_state
+    assert "eval_image_transcript" not in state_keys(at)
 
 
 def test_activity_image_summary(make_app, monkeypatch):

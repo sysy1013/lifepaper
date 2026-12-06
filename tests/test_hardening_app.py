@@ -2,6 +2,7 @@
 """AppTest: 암호 fail-closed·실패 제한, 세션 모델 전달, 편집칸 동기화, 일괄 조기 중단,
 빈 파일 오류, 모드 전환 입력 보존. Gemini는 모두 가짜(실제 API 호출 없음)."""
 import os
+from _st_compat import state_keys
 _APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
@@ -80,7 +81,7 @@ def test_password_wrong_then_right(monkeypatch):
     _run(at, lambda a: a.text_input(key="app_password_input").input("pw-" + "correct").run())
     assert not at.exception
     assert at.session_state["auth_ok"] is True
-    assert "app_password_input" not in at.session_state.filtered_state
+    assert "app_password_input" not in state_keys(at)
     assert any(MODE_DRAFT in r.options for r in at.radio)
     # h1 헤더는 한 번만
     h1 = [m for m in at.markdown if '<h1 class="lp-hero-title"' in str(m.value)]

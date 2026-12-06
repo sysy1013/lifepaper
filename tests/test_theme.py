@@ -169,8 +169,19 @@ def test_button_focus_visible_outline():
 
 def test_segmented_radio_focus_uses_has_focus_visible():
     css = theme._CSS
-    assert '[class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:focus-visible)' in css
+    assert '[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:focus-visible)' in css
     assert "data-focus-visible" not in css
+
+
+def test_radio_css_has_no_fixed_depth_paths():
+    """Streamlit 1.68에서 옵션 래퍼 div 추가·동그라미 깊이 변경 → 고정 경로 셀렉터 금지.
+
+    1.62까지: radiogroup > label > div > div > 원 / 1.68: radiogroup > div > label > div > 원.
+    """
+    css = theme._CSS
+    assert '[role="radiogroup"] > label' not in css
+    assert '[data-testid="stRadioOption"] > div > div > div' not in css
+    assert 'div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid])' in css
 
 
 def test_input_border_before_focus_rule():

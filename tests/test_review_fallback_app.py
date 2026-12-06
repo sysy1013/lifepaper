@@ -4,6 +4,7 @@
 Gemini 호출부(core.gemini.analyze_with_gemini)를 예외를 던지도록 바꿔 실제 API는 부르지 않는다.
 """
 import os
+from _st_compat import state_keys
 _APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")  # streamlit≥1.62: 상대경로는 호출 파일 기준
 
 import pytest
@@ -147,7 +148,7 @@ def test_batch_review_keeps_rules_only_results(app_factory):
     # 유사도 결과는 세션 캐시에 저장되고 '모두 지우기'로 사라진다
     assert at.session_state["_similarity_cache"]
     _run_in_root(lambda: at.button(key="clear_all").click().run())
-    assert "_similarity_cache" not in at.session_state.filtered_state
+    assert "_similarity_cache" not in state_keys(at)
 
 
 def test_image_preprocess_cached_per_session(monkeypatch):
@@ -193,4 +194,4 @@ def test_image_preprocess_cached_per_session(monkeypatch):
     assert len(calls) == 1  # 같은 파일은 세션 안에서 한 번만 전처리
     assert at.session_state["_image_parts_cache"]
     _run_in_root(lambda: at.button(key="clear_all").click().run())
-    assert "_image_parts_cache" not in at.session_state.filtered_state
+    assert "_image_parts_cache" not in state_keys(at)

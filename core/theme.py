@@ -236,41 +236,49 @@ _CSS = """
   padding: 4px; border-radius: 14px; background: var(--lp-sunken);
   width: 100%; box-sizing: border-box;
 }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label {
+/* 1.68+: 각 옵션이 래퍼 div로 한 번 더 감싸짐 → 래퍼를 flex 칸으로, label은 칸을 채움.
+   1.59–1.62: label이 radiogroup의 직계 자식(래퍼 없음) → 아래 '> div' 규칙은 매칭 안 됨. */
+[class*="st-key-lp_seg"] [role="radiogroup"] > div { flex: 1 1 auto; display: flex; margin: 0 !important; }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"] {
   flex: 1 1 auto; margin: 0 !important; justify-content: center;
   min-height: 40px; padding: 8px 16px; border-radius: 10px; cursor: pointer;
   transition: background-color .15s ease, box-shadow .15s ease;
 }
-[class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div,
-[class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div > div { width: 100%; justify-content: center; }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label p {
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"] div:has([data-testid="stMarkdownContainer"]) { width: 100%; justify-content: center; }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"] p {
   font-weight: 500 !important; font-size: 14.5px; text-align: center; color: var(--lp-text-2);
 }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label:hover { background: rgba(127,137,150,0.10); }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:checked) {
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:hover { background: rgba(127,137,150,0.10); }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:checked) {
   background: var(--lp-seg-on); box-shadow: var(--lp-seg-on-shadow);
 }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:checked) p { font-weight: 700 !important; color: var(--lp-accent-text) !important; }
-[class*="st-key-lp_seg"] [role="radiogroup"] > label:has(input:focus-visible) {
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:checked) p { font-weight: 700 !important; color: var(--lp-accent-text) !important; }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:focus-visible) {
   outline: 2px solid var(--lp-accent-text); outline-offset: 2px;
 }
 @media (max-width: 640px) {
   [class*="st-key-lp_seg"] [data-testid="stRadio"],
   [class*="st-key-lp_seg"] [data-testid="stRadio"] > div { width: 100% !important; }
   [class*="st-key-lp_seg"] [role="radiogroup"] { flex-direction: column; align-items: stretch; width: 100%; box-sizing: border-box; }
-  [class*="st-key-lp_seg"] [role="radiogroup"] > label { min-height: 44px; width: 100%; box-sizing: border-box; }
+  [class*="st-key-lp_seg"] [role="radiogroup"] > div,
+  [class*="st-key-lp_seg"] [data-testid="stRadioOption"] { min-height: 44px; width: 100%; box-sizing: border-box; }
 }
 
 /* ════ 라디오 동그라미 DOM 의존 블록 (취약 선택자 — 여기에만 모아 둔다) ════
    Streamlit/BaseWeb 라디오의 동그라미는 data-testid가 없는 익명 div라서
-   stRadioOption > div > div > div:not([data-testid]) 구조로만 잡힌다.
+   "라벨 글(stMarkdownContainer)의 형제 div"로 잡는다. 1.62까지는 label>div>div>원, 1.68은
+   label>div>원으로 깊이가 달라 고정 경로 대신 :has()로 깊이 무관하게 잡는다.
    Streamlit 업그레이드 뒤 세그먼트 칸에 동그라미가 다시 보이거나 일반 라디오
    테두리가 흐려지면 이 블록만 고치면 된다. (깨져도 기능엔 영향 없음, 모양만 바뀜) */
 /* 세그먼트형: 동그라미를 숨기고 칸 전체를 선택 영역으로 */
-[class*="st-key-lp_seg"] [data-testid="stRadioOption"] > div > div > div:not([data-testid]) { display: none !important; }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"] div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid]) { display: none !important; }
 /* 일반 라디오: 선택 안 된 동그라미 테두리를 또렷하게 (비텍스트 대비 ≥3:1) */
-[data-testid="stRadioOption"]:not(:has(input:checked)) > div > div > div:not([data-testid]) {
-  background-color: var(--lp-ctl-border) !important;
+[data-testid="stRadioOption"]:not(:has(input:checked)) div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid]) {
+  /* 1.62까지: 바깥 원 배경+안쪽 흰 원(14px)으로 테두리 표현 / 1.68: border로 표현, 안쪽 원 0px.
+     배경 대신 테두리를 칠해 두 구조 모두 같은 1px 링이 되게 한다. */
+  background-color: transparent !important;
+  border: 1px solid var(--lp-ctl-border) !important;
+  box-sizing: border-box !important;
 }
 /* ════ 라디오 동그라미 블록 끝 ════ */
 
