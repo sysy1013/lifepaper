@@ -72,6 +72,7 @@ from core.formatting import (
     safe_csv_bytes,
     safe_xlsx_bytes,
 )
+from core import schoolguide
 from core.export import build_student_bundle as build_zip  # ZIP 엔트리명은 safe_zip_names로 정리
 from core.export import neis_paste_report, safe_zip_name
 from core.insights import (
@@ -2520,12 +2521,32 @@ def _current_batch():
     return _BATCH_STATE["ctl"]
 
 
+# 본교 지침(선택): 지침이 있고 사이드바 '본교 지침 반영'이 켜져 있으면 사이드바에서 정해진다(세션별).
+# 지침 본문은 세션 상태·작업 파일·내보내기·이력·오류 문구에 넣지 않는다(core.schoolguide).
+GUIDE_CTX = None
+SCHOOL_GUIDE_TOGGLE_KEY = "school_guide_on"
+SCHOOL_GUIDE_TOGGLE_LABEL = "🏫 본교 지침 반영"
+SCHOOL_GUIDE_CAPTION = "지침 요약이 Gemini(외부 서버)로 전송됩니다. 학교명은 제외됩니다."
+SCHOOL_GUIDE_APPLIED = "🏫 본교 지침 반영됨"
+
+
+def _current_guide():
+    return GUIDE_CTX
+
+
+def render_guide_applied() -> None:
+    """본교 지침을 반영하는 중이면 결과 화면에 한 줄 안내."""
+    if GUIDE_CTX is not None and GUIDE_CTX.enabled:
+        st.caption(SCHOOL_GUIDE_APPLIED)
+
+
 def _wrap(fn, metered: bool = True):
     return wrap_ai(
         fn,
         meter=AI_METER if metered else None,
         model_getter=_current_model,
         batch_getter=_current_batch,
+        guide_getter=_current_guide,
     )
 
 
@@ -3094,6 +3115,24 @@ with st.sidebar:
         if _pmsg:
             st.caption(_pmsg)
 
+    # 본교 지침(선택): 지침이 설정된 경우에만 보인다. 학교 이름(프리셋·가릴 단어)이 든 줄은 빼고 보낸다.
+    if schoolguide.is_available():
+        _guide_names = tuple(merge_mask_words(parse_custom_words(mask_words_raw), _preset_school))
+        _guide_on = st.toggle(
+            SCHOOL_GUIDE_TOGGLE_LABEL,
+            value=True,
+            key=SCHOOL_GUIDE_TOGGLE_KEY,
+            help="학교에서 정한 생기부 기재 지침을 초안·검토·다듬기 프롬프트에 기준으로 넣습니다. "
+            "지침에 없는 사실을 만들지는 않습니다.",
+        )
+        st.caption(SCHOOL_GUIDE_CAPTION)
+        with st.expander("📄 본교 지침 보기", expanded=False):
+            st.markdown(
+                schoolguide.guide_for(schoolguide.MODE_REVIEW, _guide_names)
+                or "표시할 내용이 없습니다."
+            )
+        GUIDE_CTX = schoolguide.GuideContext(enabled=bool(_guide_on), banned_names=_guide_names)
+
     # 자주 바꾸지 않는 설정은 한 펼침에 모은다(펼침 안 위젯도 매 실행 그려지므로 값이 유지된다).
     with st.expander("⚙️ 고급 설정", expanded=False):
         # 모델 라인업이 바뀌면 세션에 남은 옛 라벨이 selectbox 옵션과 어긋나 오류가 난다.
@@ -3122,7 +3161,7 @@ with st.sidebar:
         custom_words_raw = st.text_area(
             "사용자 정의 금칙어 (선택)",
             height=90,
-            placeholder="쉼표 또는 줄바꿈으로 구분\n예) 홍성여고, ○○학원, △△대학교",
+            placeholder="쉼표 또는 줄바꿈으로 구분\n예) 한빛고, ○○학원, △△대학교",
             help="학교명 등 반드시 걸러야 할 단어를 등록하면 기본 검사에 추가됩니다. "
             "우리 학교 이름·별칭·축제명을 등록하세요(기재요령 p.18-19 블라인드).",
             key="custom_words_raw",
@@ -4070,6 +4109,7 @@ def render_activity_draft(sec_key: str) -> None:
     meta = st.session_state.get(meta_key) or {}
     st.divider()
     render_step(2, f"생성된 {sec.name} 초안")
+    render_guide_applied()
     st.info("🧑‍🏫 " + (meta.get("notice") or ACTIVITY_AI_NOTICE))
     if meta.get("repaired"):
         st.caption(
@@ -5067,6 +5107,7 @@ if mode == MODE_REVIEW:
         st.divider()
         head_l, head_r = st.columns([4, 1], vertical_alignment="bottom")
         render_step(2, "검토 결과 요약", container=head_l)
+        render_guide_applied()
         # 입력 서명: 지금 입력란 본문(파일·붙여넣기·읽어 낸 글). 다른 학생 본문으로 바뀌면 숨긴다.
         review_input_sig = text_sig(input_text)
         render_undo_button(
@@ -5263,6 +5304,7 @@ if mode == MODE_REVIEW:
     if batch_review:
         st.divider()
         render_step(2, f"일괄 검토 결과 ({len(batch_review)}건)")
+        render_guide_applied()
 
         failed = [b for b in batch_review if b["error"]]
         ok = [b for b in batch_review if not b["error"]]
@@ -6407,6 +6449,7 @@ else:
         st.divider()
         draft_step = 3 if variants else 2  # 버전 비교가 위에 있으면 번호를 이어 간다
         render_step(draft_step, "생성된 세특 초안")
+        render_guide_applied()
 
         # key 있는 편집칸: 교사가 고친 내용이 분량·점검·다운로드·재생성에 반영된다.
         draft = editable_text("draft_text", "draft_edit", DRAFT_EDIT_LABEL, 280)
@@ -6579,6 +6622,7 @@ else:
     if batch:
         st.divider()
         render_step(2, f"일괄 생성 결과 ({len(batch)}건)")
+        render_guide_applied()
 
         ok = [b for b in batch if not b["error"]]
         failed = [b for b in batch if b["error"]]

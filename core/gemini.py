@@ -9,6 +9,7 @@ import re
 import threading
 import time
 
+from core import schoolguide as _sg
 from core.aitell import HUMANIZE_RULES, ai_tell_report
 from core.masking import apply_mask, remove_mask
 from core.review import merge_findings, rule_findings_for_review, unmask_findings
@@ -668,6 +669,7 @@ def analyze_with_gemini(
     system_prompt, user_prompt = build_analyze_prompts(
         text, major, use_fewshot, rule_findings=rule_findings
     )
+    system_prompt = _sg.with_guide(system_prompt, _sg.MODE_REVIEW)
     llm = _new_model(
         api_key, system_prompt, model=model, temperature=0.2, json_mode=True, thinking=False
     )
@@ -811,7 +813,9 @@ def rewrite_with_gemini(
     1차 수정본에 규칙 기반 검사(rule_based_filter)로 걸리는 금지 표현이 남아있으면,
     해당 표현을 알려주고 한 번 더 수정을 요청한다(2차 시도).
     """
-    llm = _new_model(api_key, REWRITE_SYSTEM_PROMPT, model=model, temperature=0.3)
+    llm = _new_model(
+        api_key, _sg.with_guide(REWRITE_SYSTEM_PROMPT, _sg.MODE_COMMON), model=model, temperature=0.3
+    )
     findings_lines = "\n".join(
         f"- 「{f['word']}」 (사유: {f['reason']}) → 추천: {f['suggestion_1']} / {f['suggestion_2']}"
         for f in findings
@@ -893,7 +897,11 @@ def suggest_sentence_alternatives(
     from core.alternatives import ALT_MAX, normalize_alternatives
 
     llm = _new_model(
-        api_key, ALTERNATIVES_SYSTEM_PROMPT, model=model, temperature=0.4, json_mode=True
+        api_key,
+        _sg.with_guide(ALTERNATIVES_SYSTEM_PROMPT, _sg.MODE_COMMON),
+        model=model,
+        temperature=0.4,
+        json_mode=True,
     )
     parsed = _gemini_json(llm, build_alternatives_prompt(sentence, problems, major))
     out: list[str] = []
@@ -1019,7 +1027,11 @@ def assess_quality_with_gemini(
     평가는 근거 판단이 필요해 사고를 켠 채로 두고, JSON 안정성은 json_mode + 정규화로 확보한다.
     """
     llm = _new_model(
-        api_key, QUALITY_SYSTEM_PROMPT, model=model, temperature=0.3, json_mode=True
+        api_key,
+        _sg.with_guide(QUALITY_SYSTEM_PROMPT, _sg.MODE_SUBJECT),
+        model=model,
+        temperature=0.3,
+        json_mode=True,
     )
     data = _wrap_sections(
         [
@@ -1244,7 +1256,8 @@ def generate_draft_with_gemini(
     previous_year: str = "",
 ) -> str:
     """입력 자료를 바탕으로 세특 초안을 생성한다. previous_year: 작년 세특(참고 전용, 마스킹된 값)."""
-    llm = _new_model(api_key, DRAFT_SYSTEM_PROMPT, model=model, temperature=DRAFT_TEMPERATURE)
+    system_prompt = _sg.with_guide(DRAFT_SYSTEM_PROMPT, _sg.mode_for_category(category))
+    llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
     prompt = build_draft_prompt(
         subject,
         major,
@@ -1293,8 +1306,11 @@ def refine_draft_with_gemini(
     sec = section if section is not None else ctx.get("section")
     if sec is not None:
         system_prompt = build_activity_system_prompt(sec, ctx.get("inputs") or {})
+        guide_mode = _sg.mode_for_section(sec)
     else:
         system_prompt = DRAFT_SYSTEM_PROMPT
+        guide_mode = _sg.mode_for_category(ctx.get("category") or "세특")
+    system_prompt = _sg.with_guide(system_prompt, guide_mode)
     llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
     category = ctx.get("category") or "세특"
     parts = [f"[작성 항목]\n{category}"]
@@ -1456,7 +1472,13 @@ def adjust_length_with_gemini(
     글을 줄이고 늘리는 단순 편집이라 사고(thinking)를 끈다(켜면 호출당 수십 초 걸림).
     core.length.adjust_to_target이 결과를 직접 재어 재시도하므로 그쪽에서는 retry=False로 부른다.
     """
-    llm = _new_model(api_key, ADJUST_SYSTEM_PROMPT, model=model, temperature=0.3, thinking=False)
+    llm = _new_model(
+        api_key,
+        _sg.with_guide(ADJUST_SYSTEM_PROMPT, _sg.MODE_COMMON),
+        model=model,
+        temperature=0.3,
+        thinking=False,
+    )
     prompt = (
         f"{_wrap_sections([f'[원문 — 공백 포함 {len(text)}자]{chr(10)}{text}'])}\n\n"
         f"[목표 분량]\n공백 포함 {target_len}자 (±5% 이내). {_sentence_guidance(target_len)}\n\n"
@@ -1737,6 +1759,7 @@ def generate_activity_draft(
     if not input_text_present(sec, inputs):
         raise ValueError("입력 자료가 비어 있습니다. 실제 활동 내용을 입력해야 초안을 만들 수 있습니다.")
     system_prompt = build_activity_system_prompt(sec, inputs)  # 스포츠클럽이면 여기서 예외
+    system_prompt = _sg.with_guide(system_prompt, _sg.mode_for_section(sec))
     user_prompt = build_activity_user_prompt(sec, inputs, major, style_examples, target_len)
     llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
 
@@ -1922,7 +1945,9 @@ def polish_natural(
     mask_map = mask_map or []
     words = list(custom_words or []) + [w for w, _t in mask_map]
     sent = apply_mask(original, mask_map)
-    llm = _new_model(api_key, POLISH_SYSTEM_PROMPT, model=model, temperature=0.4)
+    llm = _new_model(
+        api_key, _sg.with_guide(POLISH_SYSTEM_PROMPT, _sg.MODE_COMMON), model=model, temperature=0.4
+    )
 
     def attempt(reasons):
         raw = clean_ai_text(_gemini_text(llm, _polish_prompt(sent, limit_chars, reasons)))

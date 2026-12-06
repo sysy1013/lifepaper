@@ -8,6 +8,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+# 본교 지침(학교 내부 자료)은 테스트에서 절대 읽지 않는다: Secrets·환경변수·private/ 모두 끈다.
+# 지침이 필요한 테스트는 합성 문자열을 core.schoolguide._raw_sources로 주입한다.
+os.environ["LP_SCHOOL_GUIDE_DISABLE"] = "1"
+os.environ["LP_SCHOOL_GUIDE_FILE"] = ""
+
 
 def pytest_configure(config):
     # slow: AppTest로 app.py 전체를 도는 테스트 (pre-push 훅은 -m "not slow"로 건너뜀, CI는 전부 실행)

@@ -525,12 +525,15 @@ class BatchControl:
             self._streak = 0
 
 
-def wrap_ai(fn, *, meter=None, model_getter=None, batch_getter=None):
+def wrap_ai(fn, *, meter=None, model_getter=None, batch_getter=None, guide_getter=None):
     """core.gemini 공개 함수를 감싼다: 일괄 중단 확인 → 호출 수 계량 → model= 주입 → 오류 분류.
 
     model_getter()가 값을 주고 호출부가 model=을 주지 않았으면 세션 모델을 넣는다
     (프로세스 전역 set_active_model에 기대지 않음).
+    guide_getter()가 core.schoolguide.GuideContext를 주면 호출 동안 그 설정(본교 지침 반영)을
+    건다 — 일괄 작업 스레드에서도 세션 설정을 그대로 따른다.
     """
+    from core import schoolguide
 
     @functools.wraps(fn)
     def call(*args, **kwargs):
@@ -541,10 +544,20 @@ def wrap_ai(fn, *, meter=None, model_getter=None, batch_getter=None):
             m = model_getter()
             if m:
                 kwargs["model"] = m
+        guide_ctx = None
+        if guide_getter is not None:
+            try:
+                guide_ctx = guide_getter()
+            except Exception:
+                guide_ctx = None
         try:
             if meter is not None:
                 meter.take()
-            out = fn(*args, **kwargs)
+            if guide_getter is not None:
+                with schoolguide.activated(guide_ctx):
+                    out = fn(*args, **kwargs)
+            else:
+                out = fn(*args, **kwargs)
         except BaseException as e:
             if ctl is not None:
                 ctl.note_error(e)
