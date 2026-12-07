@@ -196,7 +196,7 @@ CALLS = {
     "adjust": (
         lambda: gemini.adjust_length_with_gemini("실험을 정리함.", 300, "k", retry=False),
         "ADJUST_SYSTEM_PROMPT",
-        "COMMON",
+        "BAN",  # 문체 전용 호출은 compact 지침(금지 섹션만) — 비용 감사 2차(의도 변경)
     ),
     "rewrite": (
         lambda: gemini.rewrite_with_gemini("실험을 정리함.", [], "", "k"),
@@ -206,7 +206,7 @@ CALLS = {
     "alternatives": (
         lambda: gemini.suggest_sentence_alternatives("토익을 봄.", [{"word": "토익"}], "", "k"),
         "ALTERNATIVES_SYSTEM_PROMPT",
-        "COMMON",
+        "BAN",  # 문체 전용 호출은 compact 지침(금지 섹션만) — 비용 감사 2차(의도 변경)
     ),
     "analyze": (
         lambda: gemini.analyze_with_gemini("실험을 정리함.", "", "k", use_fewshot=False),

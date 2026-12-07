@@ -4,6 +4,7 @@
 import contextlib
 import hashlib
 import json
+import os
 import random
 import re
 import threading
@@ -49,14 +50,90 @@ _CLIENT_CACHE_MAX = 4
 
 # 요청 1건의 HTTP 타임아웃(초). google-genai HttpOptions.timeout은 밀리초 단위다.
 REQUEST_TIMEOUT_S = 90
+# 호출 1건(_gemini_text·_gemini_json — 재시도·폴백·지침 유출 재호출·JSON 재시도 포함)의 전체 시한(초).
+# 시도마다 남은 시간만큼만 HTTP 타임아웃을 주고, 다음 대기가 시한을 넘기면 바로 포기한다.
+CALL_DEADLINE_S = 150
+# 남은 시간이 이보다 적으면 새 시도를 시작하지 않는다(초).
+MIN_ATTEMPT_S = 5
+# 429(요청 한도): 오류의 retryDelay를 따르되 이 값으로 자른다. retryDelay가 없으면 RATE_LIMIT_BACKOFF_S.
+RATE_LIMIT_MAX_WAIT_S = 60
+RATE_LIMIT_BACKOFF_S = (8.0, 20.0)
 
 
-def _http_options():
+def _http_options(timeout_s: float | None = None):
     """타임아웃을 건 genai HttpOptions (SDK가 지원하지 않으면 None)."""
+    t = REQUEST_TIMEOUT_S if timeout_s is None else timeout_s
     try:
-        return _types().HttpOptions(timeout=int(REQUEST_TIMEOUT_S * 1000))
+        return _types().HttpOptions(timeout=max(int(t * 1000), 1000))
     except Exception:  # pragma: no cover — 구버전 SDK
         return None
+
+
+# 시도별 HTTP 타임아웃(초) — _gemini_text_raw가 시도 직전에 정하고 _GeminiModel이 읽는다(스레드별).
+_ATTEMPT = threading.local()
+
+
+def _attempt_timeout_s() -> float | None:
+    t = getattr(_ATTEMPT, "timeout", None)
+    return t if isinstance(t, (int, float)) and t > 0 else None
+
+
+# ──────────────────────────────────────────────
+# 사고(thinking) 토큰 상한
+# ──────────────────────────────────────────────
+# 문장을 새로 쓰는 작업은 사고를 켠 채 두되(품질), 출력 단가로 과금되는 사고 토큰이 끝없이 늘지 않게
+# 작업별 상한(thinking_budget)을 둔다. 값은 권장 범위의 위쪽(품질 회귀 위험 최소)으로 잡았다.
+# - 검출·교정(analyze·proofread·adjust)은 이미 사고를 끈다(thinking=False → budget 0) — 그대로.
+# - 품질 진단(quality)·활동 요약은 기존(동적 사고) 유지.
+# LP_THINKING_BUDGET_SCALE(환경변수 또는 Streamlit Secrets): 배율. "0"/"off"면 상한을 끄고
+# 이전처럼 동적 사고, 0.5면 절반(최소 THINKING_BUDGET_MIN). 기본 1.
+THINKING_BUDGETS: dict[str, int] = {
+    "draft": 2048,
+    "activity": 2048,
+    "refine": 1024,
+    "rewrite": 1024,
+    "polish": 1024,
+    "alternatives": 1024,
+}
+THINKING_BUDGET_MIN = 128
+THINKING_BUDGET_MAX = 24576
+THINKING_SCALE_KEY = "LP_THINKING_BUDGET_SCALE"
+# thinking_budget 상한을 거는 모델. Flash-Lite는 기본 사고가 적어 상한이 오히려 사고를 늘릴 수 있어 뺐다.
+# 목록에 없는 모델(새 모델 포함)은 건드리지 않는다.
+THINKING_CAP_MODELS = frozenset({"gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview"})
+
+
+def _thinking_scale() -> float | None:
+    """상한 배율. None이면 상한 끔(동적 사고)."""
+    raw = os.environ.get(THINKING_SCALE_KEY)
+    if raw is None:
+        try:
+            import streamlit as st
+
+            v = st.secrets.get(THINKING_SCALE_KEY, None)
+            raw = None if v is None else str(v)
+        except Exception:
+            raw = None
+    if raw is None or not str(raw).strip():
+        return 1.0
+    s = str(raw).strip().lower()
+    if s in ("off", "none", "false", "no", "0", "0.0"):
+        return None
+    try:
+        f = float(s)
+    except ValueError:
+        return 1.0
+    return f if f > 0 else None
+
+
+def _thinking_budget_for(task: str | None, model_name: str | None) -> int | None:
+    """작업·모델에 걸 사고 토큰 상한(없으면 None → 모델 기본)."""
+    if not task or task not in THINKING_BUDGETS or model_name not in THINKING_CAP_MODELS:
+        return None
+    scale = _thinking_scale()
+    if scale is None:
+        return None
+    return int(min(max(THINKING_BUDGETS[task] * scale, THINKING_BUDGET_MIN), THINKING_BUDGET_MAX))
 
 
 def _get_client(api_key: str):
@@ -176,6 +253,8 @@ def _record_usage(model_name: str, response) -> None:
         output = _as_int(getattr(meta, "candidates_token_count", 0))
         thoughts = _as_int(getattr(meta, "thoughts_token_count", 0))
         total = _as_int(getattr(meta, "total_token_count", 0))
+        # 암묵적 캐시로 할인된 입력 토큰(prompt_token_count에 포함된 일부).
+        cached = min(_as_int(getattr(meta, "cached_content_token_count", 0)), prompt)
     except Exception:  # pragma: no cover — 방어
         return
     targets = [_USAGE]
@@ -186,13 +265,37 @@ def _record_usage(model_name: str, response) -> None:
         for store in targets:
             row = store.setdefault(
                 model_name or "unknown",
-                {"calls": 0, "input_tokens": 0, "output_tokens": 0, "thoughts_tokens": 0, "total_tokens": 0},
+                {
+                    "calls": 0, "input_tokens": 0, "output_tokens": 0, "thoughts_tokens": 0,
+                    "total_tokens": 0, "cached_tokens": 0,
+                },
             )
             row["calls"] += 1
             row["input_tokens"] += prompt
             row["output_tokens"] += output
             row["thoughts_tokens"] += thoughts
             row["total_tokens"] += total or (prompt + output + thoughts)
+            row["cached_tokens"] = row.get("cached_tokens", 0) + cached
+
+
+# 실제 API 요청 수(성공·실패·재시도·폴백·사고 설정 재시도 포함). _record_usage는 성공 응답만 세므로
+# 세션 호출 상한(appkit.CallMeter — 공개 함수 1회 = 1)과 실제 요청 수의 차이를 보는 데 쓴다.
+_API_CALLS = {"n": 0}
+_API_CALLS_TL = threading.local()
+
+
+def _count_api_call() -> None:
+    with _USAGE_LOCK:
+        _API_CALLS["n"] += 1
+    _API_CALLS_TL.n = getattr(_API_CALLS_TL, "n", 0) + 1
+
+
+def api_call_count(*, thread: bool = False) -> int:
+    """지금까지 보낸 실제 API 요청 수. thread=True면 이 스레드에서 보낸 것만(호출 전후 차이 계산용)."""
+    if thread:
+        return int(getattr(_API_CALLS_TL, "n", 0))
+    with _USAGE_LOCK:
+        return int(_API_CALLS["n"])
 
 
 # 호출 단위 사용량: 같은 스레드에서 capture_usage() 안에 일어난 호출만 따로 모은다
@@ -222,6 +325,38 @@ def capture_usage():
                         dst[k] = dst.get(k, 0) + v
 
 
+def merge_usage(dst: dict, src: dict | None) -> dict:
+    """사용량 dict(모델별) src를 dst에 더한다(스레드 안전). dst를 돌려준다."""
+    if not isinstance(dst, dict) or not isinstance(src, dict):
+        return dst
+    with _USAGE_LOCK:
+        for name, row in src.items():
+            if not isinstance(row, dict):
+                continue
+            out = dst.setdefault(name, {})
+            for k, v in row.items():
+                out[k] = _as_int(out.get(k)) + _as_int(v)
+    return dst
+
+
+def track_usage(fn, ledger: dict):
+    """fn 호출 동안(실행 스레드에서) 쓴 토큰을 ledger(모델별 dict)에 더하는 래퍼.
+
+    capture_usage는 스레드별이라 일괄 작업 스레드의 사용량도 그 스레드 안에서 잡힌다.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        with capture_usage() as acc:
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                merge_usage(ledger, acc)
+
+    return call
+
+
 def usage_totals(usage) -> dict[str, int]:
     """사용량 dict(모델별) → 합계 {calls, input_tokens, output_tokens, thoughts_tokens, total_tokens}."""
     keys = ("calls", "input_tokens", "output_tokens", "thoughts_tokens", "total_tokens")
@@ -244,30 +379,107 @@ def reset_usage() -> None:
         _USAGE.clear()
 
 
+# 캐시된 입력 토큰 단가 = 입력 단가 × 이 비율. Gemini 암묵적 캐시 할인은 모델·시점마다 75~90%라
+# 보수적으로(비용을 덜 줄여) 25%로 둔다. 실제 할인이 더 크면 추정치가 실제보다 약간 높다.
+CACHED_INPUT_PRICE_RATIO = 0.25
+
+
+def _today() -> str:
+    import datetime as _dt
+
+    return _dt.date.today().isoformat()
+
+
+def price_for(model: str | None, *, on: str | None = None) -> tuple[float, float] | None:
+    """기준일(on, 없으면 오늘)의 (입력, 출력) USD/1M 단가. 가격표에 없으면 None."""
+    day = on or _today()
+    name = model or ""
+    return (POST_PROMO_PRICES.get(name) if day > PRICE_PROMO_END else None) or MODEL_PRICES.get(name)
+
+
+def promo_status(*, on: str | None = None) -> dict:
+    """가격 프로모션 상태 {"phase": "promo"|"post", "end": PRICE_PROMO_END, "days_left": int}.
+
+    promo: 기준일이 PRICE_PROMO_END 이하(그날 포함). post: 그 이후(정상 가격).
+    """
+    import datetime as _dt
+
+    day = on or _today()
+    end = _dt.date.fromisoformat(PRICE_PROMO_END)
+    try:
+        cur = _dt.date.fromisoformat(day)
+    except ValueError:
+        cur = _dt.date.today()
+    left = (end - cur).days
+    return {"phase": "promo" if left >= 0 else "post", "end": PRICE_PROMO_END, "days_left": left}
+
+
+# 호출 전 비용 안내용 대략치: 한글 1자 ≈ 1토큰(보수적), 프롬프트 감싸기·규칙 블록 여유분.
+EST_TOKENS_PER_CHAR = 1.0
+_EST_PROMPT_OVERHEAD_TOKENS = 800
+_EST_UNCAPPED_THINKING_TOKENS = 3000  # 상한을 끈 경우의 사고 토큰 가정(동적)
+
+
+def _est_thinking(task: str, model: str) -> int:
+    b = _thinking_budget_for(task, model)
+    if b is not None:
+        return b
+    if model in THINKING_CAP_MODELS:
+        return _EST_UNCAPPED_THINKING_TOKENS
+    return THINKING_BUDGETS.get(task, 1024)  # 상한 밖 모델(Lite 등): 기본 사고가 적다고 보고 대략치
+
+
+def estimate_draft_cost_usd(
+    model: str,
+    input_chars: int,
+    target_len: int,
+    *,
+    polish: bool = True,
+    on: str | None = None,
+) -> float:
+    """초안 1건(학생 1명) 생성 비용 대략치(USD, 호출 전 안내용). 가격표에 없는 모델은 0.
+
+    초안 1회 + (polish면) 자동 다듬기 1회를 넉넉하게 잡는다(다듬기는 필요할 때만 실제로 호출).
+    재시도·폴백·분량 맞추기는 넣지 않는다 — 화면에는 '추정'으로만 보여 준다.
+    """
+    price = price_for(model, on=on)
+    if not price:
+        return 0.0
+    k = EST_TOKENS_PER_CHAR
+    n_in = max(0, int(input_chars or 0))
+    n_out = max(0, int(target_len or 0))
+    in_tok = (len(DRAFT_SYSTEM_PROMPT) + n_in) * k + _EST_PROMPT_OVERHEAD_TOKENS
+    out_tok = n_out * 1.2 * k + _est_thinking("draft", model)
+    if polish:
+        in_tok += (len(POLISH_SYSTEM_PROMPT) + n_out * 2) * k + _EST_PROMPT_OVERHEAD_TOKENS
+        out_tok += n_out * 1.2 * k + _est_thinking("polish", model)
+    return round((in_tok * price[0] + out_tok * price[1]) / 1_000_000, 6)
+
+
 def estimate_cost(usage: dict | None = None, *, on: str | None = None) -> dict:
     """사용량(get_usage_snapshot 형식)으로 USD 비용을 추정한다.
 
     on: 'YYYY-MM-DD' 기준일(없으면 오늘). PRICE_PROMO_END 이후면 POST_PROMO_PRICES를 쓴다.
-    출력 단가는 출력 토큰 + 사고 토큰에 적용한다. 가격표에 없는 모델은 unknown_models에 담고 0으로 센다.
+    출력 단가는 출력 토큰 + 사고 토큰에 적용한다. 캐시된 입력 토큰(cached_tokens)은
+    입력 단가 × CACHED_INPUT_PRICE_RATIO로 센다. 가격표에 없는 모델은 unknown_models에 담고 0으로 센다.
     반환: {"total_usd": float, "by_model": {model: usd}, "unknown_models": [..]}
     """
-    import datetime as _dt
-
     usage = get_usage_snapshot() if usage is None else usage
-    day = on or _dt.date.today().isoformat()
-    after_promo = day > PRICE_PROMO_END
+    day = on or _today()
     by_model: dict[str, float] = {}
     unknown: list[str] = []
     for name, row in (usage or {}).items():
-        price = (POST_PROMO_PRICES.get(name) if after_promo else None) or MODEL_PRICES.get(name)
+        price = price_for(name, on=day)
         if price is None:
             unknown.append(name)
             by_model[name] = 0.0
             continue
         row = row or {}
         inp = _as_int(row.get("input_tokens"))
+        cached = min(_as_int(row.get("cached_tokens")), inp)
         out = _as_int(row.get("output_tokens")) + _as_int(row.get("thoughts_tokens"))
-        by_model[name] = (inp * price[0] + out * price[1]) / 1_000_000
+        in_usd = (inp - cached) * price[0] + cached * price[0] * CACHED_INPUT_PRICE_RATIO
+        by_model[name] = (in_usd + out * price[1]) / 1_000_000
     return {
         "total_usd": round(sum(by_model.values()), 6),
         "by_model": {k: round(v, 6) for k, v in by_model.items()},
@@ -296,23 +508,53 @@ class _GeminiModel:
     def _config_without_thinking_config(self):
         """thinking_config를 뺀 동일 설정 (사고 끄기를 거부하는 모델용 폴백)."""
         kwargs = {k: v for k, v in self._config_kwargs.items() if k != "thinking_config"}
+        timeout = _attempt_timeout_s()
+        opts = _http_options(timeout) if timeout is not None else None
+        if opts is not None:
+            kwargs["http_options"] = opts
         return _types().GenerateContentConfig(
             system_instruction=self._system_instruction, **kwargs
+        )
+
+    # 작업별 사고 토큰 상한(_new_model(task=...)이 정함). None이면 모델 기본(동적) 사고.
+    _thinking_task: str | None = None
+
+    def _config_for(self, used: str):
+        """이번 호출(모델)에 쓸 설정: 상한 대상 모델·작업이면 thinking_budget을 건다."""
+        budget = _thinking_budget_for(self._thinking_task, used)
+        if budget is None or "thinking_config" in self._config_kwargs:
+            config_kwargs = None
+        else:
+            config_kwargs = dict(self._config_kwargs)
+            config_kwargs["thinking_config"] = _types().ThinkingConfig(thinking_budget=budget)
+        timeout = _attempt_timeout_s()
+        if timeout is not None:
+            opts = _http_options(timeout)
+            if opts is not None:
+                if config_kwargs is None:
+                    config_kwargs = dict(self._config_kwargs)
+                config_kwargs["http_options"] = opts
+        if config_kwargs is None:
+            return self._config
+        return _types().GenerateContentConfig(
+            system_instruction=self._system_instruction, **config_kwargs
         )
 
     def generate_content(self, prompt: "str | list", model_name: str | None = None):
         # prompt는 문자열 또는 [Part(이미지/PDF)..., 지시문 문자열] 리스트 (contents= 그대로 전달)
         used = model_name or self._model_name or get_active_model()
+        _count_api_call()
         try:
             response = self._client.models.generate_content(
                 model=used,
                 contents=prompt,
-                config=self._config,
+                config=self._config_for(used),
             )
         except Exception as e:
-            # 일부 모델은 thinking_budget=0을 거부한다. 그 경우에만 사고 설정을 빼고 1회 재시도.
+            # 일부 모델은 thinking_budget(0 또는 상한)을 거부한다. 그 경우에만 사고 설정을 빼고 1회 재시도.
             if "thinking" not in str(e).lower():
                 raise
+            _count_api_call()
             response = self._client.models.generate_content(
                 model=used,
                 contents=prompt,
@@ -342,11 +584,27 @@ def _make_model(
     return _GeminiModel(api_key, system_instruction, config, model_name=model)
 
 
-def _new_model(api_key: str, system_instruction: str, *, model: str | None = None, **kw):
-    """_make_model 호출 래퍼: model이 있을 때만 model= 인자를 넘긴다(대역 호환)."""
+def _new_model(
+    api_key: str,
+    system_instruction: str,
+    *,
+    model: str | None = None,
+    task: str | None = None,
+    **kw,
+):
+    """_make_model 호출 래퍼: model이 있을 때만 model= 인자를 넘긴다(대역 호환).
+
+    task: 사고 토큰 상한 작업 이름(THINKING_BUDGETS 키). _make_model 시그니처는 바꾸지 않고
+    만들어진 _GeminiModel에만 표시한다(테스트 대역 모델은 영향 없음). 상한은 호출 시점의 모델이
+    THINKING_CAP_MODELS일 때만 걸린다(폴백 모델 포함).
+    """
     if model:
-        return _make_model(api_key, system_instruction, model=model, **kw)
-    return _make_model(api_key, system_instruction, **kw)
+        llm = _make_model(api_key, system_instruction, model=model, **kw)
+    else:
+        llm = _make_model(api_key, system_instruction, **kw)
+    if task and isinstance(llm, _GeminiModel):
+        llm._thinking_task = task
+    return llm
 
 
 def _primary_model_of(model) -> str:
@@ -441,6 +699,81 @@ def _is_rate_limit_error(e: Exception) -> bool:
     return any(m in msg for m in _RATE_LIMIT_MARKERS)
 
 
+_TIMEOUT_MARKERS = ("timeout", "timed out", "deadline")
+_RETRY_DELAY_RES = (
+    re.compile(r"retry_?delay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)\s*s", re.IGNORECASE),
+    re.compile(r"retry\s+in\s+(\d+(?:\.\d+)?)\s*s", re.IGNORECASE),
+    re.compile(r"retry\s+after\s+(\d+(?:\.\d+)?)\s*s", re.IGNORECASE),
+)
+
+
+def _is_timeout_error(e: Exception) -> bool:
+    """요청 시간 초과(클라이언트 타임아웃·서버 DEADLINE_EXCEEDED). 같은 모델로 다시 기다리지 않는다."""
+    msg = str(e).lower()
+    return any(m in msg for m in _TIMEOUT_MARKERS) and not _is_rate_limit_error(e)
+
+
+def _retry_delay_s(e: Exception) -> float | None:
+    """429 오류 본문의 retryDelay('37s')·'retry in 12.3s' 값(초). 없으면 None."""
+    msg = str(e)
+    for rx in _RETRY_DELAY_RES:
+        m = rx.search(msg)
+        if m:
+            try:
+                return max(float(m.group(1)), 0.0)
+            except ValueError:
+                return None
+    return None
+
+
+# 호출 1건 전체 시한(스레드별). 바깥(_gemini_json·_gemini_text)에서 연 시한을 안쪽 재호출이 함께 쓴다.
+_DEADLINE = threading.local()
+
+
+class _Deadline:
+    """시한 추적. 실제 경과(monotonic)와 sleep 합(테스트에서 sleep을 모킹해도 셈) 중 큰 값을 쓴다."""
+
+    def __init__(self, seconds: float):
+        self.seconds = float(seconds)
+        self.start = time.monotonic()
+        self.slept = 0.0
+
+    def spent(self) -> float:
+        return max(time.monotonic() - self.start, self.slept)
+
+    def remaining(self) -> float:
+        return self.seconds - self.spent()
+
+    def sleep(self, delay: float) -> None:
+        time.sleep(delay)
+        self.slept += delay
+
+
+@contextlib.contextmanager
+def _deadline_scope():
+    """바깥에 시한이 없으면 CALL_DEADLINE_S짜리를 열고, 있으면 그것을 그대로 쓴다."""
+    cur = getattr(_DEADLINE, "d", None)
+    if cur is not None:
+        yield cur
+        return
+    d = _Deadline(CALL_DEADLINE_S)
+    _DEADLINE.d = d
+    try:
+        yield d
+    finally:
+        _DEADLINE.d = None
+
+
+@contextlib.contextmanager
+def _attempt_timeout(seconds: float | None):
+    prev = getattr(_ATTEMPT, "timeout", None)
+    _ATTEMPT.timeout = seconds
+    try:
+        yield
+    finally:
+        _ATTEMPT.timeout = prev
+
+
 def _gemini_text(
     model, prompt: str, max_attempts: int = 3, *, model_name: str | None = None
 ) -> str:
@@ -449,40 +782,75 @@ def _gemini_text(
     본교 지침이 켜진 호출이면 결과(폴백 모델 결과 포함, JSON이면 문자열 필드마다)에 지침 문구가
     섞였는지 보고, 섞였으면 버리고 '지침 문구를 쓰지 말 것'을 붙여 1회 다시 부른다.
     그래도 섞이면 GuideLeakError(ValueError 아님 — JSON 파싱 재시도에 섞이지 않음).
+    재호출까지 하나의 시한(CALL_DEADLINE_S)을 함께 쓴다.
     """
     from core import guideleak
 
-    text = _gemini_text_raw(model, prompt, max_attempts, model_name=model_name)
-    guide = guideleak.active_guide()
-    if not guide or not guideleak.detect(text, guide, prompt):
+    with _deadline_scope():
+        guide = guideleak.active_guide()
+        if guide:
+            # 사용자 입력에 섞인 지침 표식(예: school_guidelines)이 유출 검사를 끄지 못하게 무력화한다.
+            prompt = guideleak.neutralize_guide_markers(prompt)
+        text = _gemini_text_raw(model, prompt, max_attempts, model_name=model_name)
+        if not guide or not guideleak.detect(text, guide, prompt):
+            return text
+        retry = guideleak.retry_prompt(prompt)
+        text = _gemini_text_raw(model, retry, max_attempts, model_name=model_name)
+        if guideleak.detect(text, guide, prompt):
+            raise guideleak.GuideLeakError()
         return text
-    retry = guideleak.retry_prompt(prompt)
-    text = _gemini_text_raw(model, retry, max_attempts, model_name=model_name)
-    if guideleak.detect(text, guide, prompt):
-        raise guideleak.GuideLeakError()
-    return text
 
 
 def _gemini_text_raw(
     model, prompt: str, max_attempts: int = 3, *, model_name: str | None = None
 ) -> str:
-    """generate_content를 재시도(지수 백오프)와 함께 호출하고 본문 텍스트를 반환한다.
+    """generate_content를 재시도(백오프)와 함께 호출하고 본문 텍스트를 반환한다.
 
     model_name: 이번 호출의 주 모델(없으면 모델 객체에 고정된 모델 → 활성 모델).
-    마지막 시도도 일시 오류(5xx·타임아웃 등)로 실패하면 폴백 모델을 차례로 시도한다.
-    429·quota 같은 한도 오류는 폴백하지 않고 백오프 재시도만 한다.
+    - 일시 오류(5xx 등): 2s·4s 백오프로 max_attempts회 시도 후 폴백 모델을 차례로 시도.
+    - 시간 초과: 같은 모델로 다시 기다리지 않고 곧바로 폴백 모델로 넘어간다.
+    - 429·quota: 폴백하지 않고 오류의 retryDelay(없으면 RATE_LIMIT_BACKOFF_S)만큼 기다렸다 재시도
+      (RATE_LIMIT_MAX_WAIT_S로 자름).
+    - 모든 시도·대기는 호출 전체 시한(CALL_DEADLINE_S, _deadline_scope) 안에서만: 시도마다 남은 시간을
+      HTTP 타임아웃으로 쓰고(최대 REQUEST_TIMEOUT_S), 대기가 시한을 넘기면 그 자리에서 포기한다.
 
     모든 응답에서 보이지 않는 서식·제어 유니코드(제로폭·양방향 제어·태그 문자 등)를 지운다
     (core.textclean.strip_invisible — 보이는 글자는 바꾸지 않아 JSON·전사 경로에도 안전).
     """
+    with _deadline_scope() as dl:
+        return _gemini_text_raw_in(model, prompt, max_attempts, model_name, dl)
+
+
+def _try_fallbacks(model, prompt: str, primary: str, dl: "_Deadline") -> str | None:
+    for fallback_model in get_fallback_models(primary):
+        left = dl.remaining()
+        if left < MIN_ATTEMPT_S:
+            return None
+        try:
+            with _attempt_timeout(min(REQUEST_TIMEOUT_S, left)):
+                response = model.generate_content(prompt, model_name=fallback_model)
+            text = strip_invisible(response.text or "").strip()
+            if text:
+                return text
+        except Exception as fe:
+            if _is_billing_error(fe):
+                raise GeminiCreditError(_CREDIT_MESSAGE) from fe
+    return None
+
+
+def _gemini_text_raw_in(model, prompt, max_attempts, model_name, dl) -> str:
     last_error: Exception | None = None
     primary = model_name or _primary_model_of(model)
     for attempt in range(max_attempts):
+        left = dl.remaining()
+        if left < MIN_ATTEMPT_S and last_error is not None:
+            raise sanitize_exception(last_error)
         try:
-            if model_name:
-                response = model.generate_content(prompt, model_name=model_name)
-            else:
-                response = model.generate_content(prompt)
+            with _attempt_timeout(min(REQUEST_TIMEOUT_S, max(left, MIN_ATTEMPT_S))):
+                if model_name:
+                    response = model.generate_content(prompt, model_name=model_name)
+                else:
+                    response = model.generate_content(prompt)
             text = strip_invisible(response.text or "").strip()
             if not text:
                 raise ValueError("Gemini가 빈 응답을 반환했습니다.")
@@ -493,21 +861,28 @@ def _gemini_text_raw(
             if _is_billing_error(e):
                 raise GeminiCreditError(_CREDIT_MESSAGE) from e
             empty = isinstance(e, ValueError) and "빈 응답" in str(e)
-            if attempt == max_attempts - 1:
-                if _is_retryable_error(e) and not _is_rate_limit_error(e):
-                    for fallback_model in get_fallback_models(primary):
-                        try:
-                            response = model.generate_content(prompt, model_name=fallback_model)
-                            text = strip_invisible(response.text or "").strip()
-                            if text:
-                                return text
-                        except Exception:
-                            pass
+            rate = _is_rate_limit_error(e)
+            timed_out = _is_timeout_error(e)
+            if attempt == max_attempts - 1 or timed_out:
+                if _is_retryable_error(e) and not rate:
+                    text = _try_fallbacks(model, prompt, primary, dl)
+                    if text:
+                        return text
                 # 원본 예외 유형은 유지하고 메시지의 키·토큰만 가린다
                 raise sanitize_exception(e)
             if not (empty or _is_retryable_error(e)):
                 raise sanitize_exception(e)
-            time.sleep(2 * (2**attempt) + random.random())
+            if rate:
+                hinted = _retry_delay_s(e)
+                base = RATE_LIMIT_BACKOFF_S[min(attempt, len(RATE_LIMIT_BACKOFF_S) - 1)]
+                delay = min(hinted if hinted is not None else base, RATE_LIMIT_MAX_WAIT_S)
+                delay += random.random()
+            else:
+                delay = 2 * (2**attempt) + random.random()
+            # 기다린 뒤 한 번 더 시도할 시간이 없으면 기다리지 않고 포기한다.
+            if dl.spent() + delay + MIN_ATTEMPT_S > dl.seconds:
+                raise sanitize_exception(e)
+            dl.sleep(delay)
     raise last_error  # pragma: no cover — 위에서 항상 raise됨
 
 
@@ -516,17 +891,21 @@ def _strip_code_fence(raw: str) -> str:
 
 
 def _gemini_json(model, prompt: str, parse_attempts: int = 2, *, model_name: str | None = None):
-    """JSON 응답을 기대하는 호출. 파싱 실패 시 전체 호출을 1회 더 재시도한다."""
-    for attempt in range(parse_attempts):
-        if model_name:
-            raw = _strip_code_fence(_gemini_text(model, prompt, model_name=model_name))
-        else:
-            raw = _strip_code_fence(_gemini_text(model, prompt))
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            if attempt == parse_attempts - 1:
-                raise
+    """JSON 응답을 기대하는 호출. 파싱 실패 시 전체 호출을 1회 더 재시도한다.
+
+    파싱 재시도까지 하나의 시한(CALL_DEADLINE_S)을 함께 쓴다.
+    """
+    with _deadline_scope():
+        for attempt in range(parse_attempts):
+            if model_name:
+                raw = _strip_code_fence(_gemini_text(model, prompt, model_name=model_name))
+            else:
+                raw = _strip_code_fence(_gemini_text(model, prompt))
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                if attempt == parse_attempts - 1:
+                    raise
 
 
 # ──────────────────────────────────────────────
@@ -681,17 +1060,19 @@ def analyze_with_gemini(
     rule_findings=None,
     *,
     model: str | None = None,
+    guide_focus: str | None = None,
 ) -> list[dict]:
     """전체 텍스트와 희망 진로를 Gemini에 전달하여 위반 표현 목록(JSON)을 받아온다.
 
     use_fewshot=True(기본): few-shot 예시와 기재요령 조항 발췌를 주입하고, 응답의
     cited_rule이 rulebook에 실제로 있는지 검증한다(키 추가만, 기존 키 유지).
     use_fewshot=False: 기존 프롬프트·반환 형식 그대로.
+    guide_focus: 본교 지침 검토 발췌 항목(schoolguide.mode_for_category(과목명)). 없으면 지침 전체.
     """
     system_prompt, user_prompt = build_analyze_prompts(
         text, major, use_fewshot, rule_findings=rule_findings
     )
-    system_prompt = _sg.with_guide(system_prompt, _sg.MODE_REVIEW)
+    system_prompt = _sg.with_guide(system_prompt, _sg.MODE_REVIEW, focus=guide_focus)
     llm = _new_model(
         api_key, system_prompt, model=model, temperature=0.2, json_mode=True, thinking=False
     )
@@ -742,13 +1123,18 @@ def review_text(
     custom_words: list[str],
     *,
     model: str | None = None,
+    guide_focus: str | None = None,
 ) -> list[dict]:
-    """규칙 기반 + Gemini 심사를 실행하고 병합된 위반 목록을 반환한다."""
+    """규칙 기반 + Gemini 심사를 실행하고 병합된 위반 목록을 반환한다.
+
+    guide_focus: 본교 지침 검토 발췌 항목(analyze_with_gemini 참고). 없으면 지침 전체."""
     raw_rules = rule_based_filter(text, custom_words)
     # 사용자 금칙어가 없으면 few-shot 힌트용 rule_based_filter(text) 결과와 똑같으므로 재사용한다.
     # (금칙어가 있으면 seen·spans가 달라 힌트 집합이 바뀔 수 있어 따로 계산한다.)
     has_custom = any((w or "").strip() for w in (custom_words or []))
     extra = {"model": model} if model else {}
+    if guide_focus:
+        extra["guide_focus"] = guide_focus
     gemini_findings = analyze_with_gemini(
         text, major, api_key, rule_findings=None if has_custom else raw_rules, **extra
     )
@@ -765,13 +1151,16 @@ def review_text_masked(
     mask_map: list[tuple[str, str]],
     *,
     model: str | None = None,
+    guide_focus: str | None = None,
 ) -> list[dict]:
     """개인정보를 마스킹한 상태로 검토하고, 결과의 토큰을 원래 단어로 복원한다.
 
     본문(text)뿐 아니라 희망 진로/학과(major)도 교사 자유 입력이므로 전송 전에
-    함께 마스킹한다.
+    함께 마스킹한다. guide_focus: 본교 지침 검토 발췌 항목(없으면 지침 전체).
     """
     extra = {"model": model} if model else {}
+    if guide_focus:
+        extra["guide_focus"] = guide_focus
     findings = review_text(
         apply_mask(text, mask_map),
         apply_mask(major, mask_map),
@@ -780,6 +1169,14 @@ def review_text_masked(
         **extra,
     )
     return unmask_findings(findings, mask_map)
+
+
+def review_guide_focus(subject) -> str | None:
+    """검토 세그먼트 과목명 → 본교 지침 발췌 항목(없거나 과목 미상이면 None = 지침 전체)."""
+    name = str(subject or "").strip()
+    if not name or name in ("과목 미상", "기타", "전체"):
+        return None
+    return _sg.mode_for_category(name)
 
 
 def review_text_masked_multi(
@@ -791,11 +1188,19 @@ def review_text_masked_multi(
     *,
     model: str | None = None,
 ) -> list[dict]:
-    """과목별로 분리된 세그먼트를 각각 검토하고, 각 finding에 subject를 태깅해 합친다."""
+    """과목별로 분리된 세그먼트를 각각 검토하고, 각 finding에 subject를 태깅해 합친다.
+
+    과목을 순서대로 부른다(병렬화하지 않음): 본교 지침 문맥(contextvar)·사용량 캡처(thread-local)가
+    작업 스레드로 넘어가지 않아, 병렬은 호출부(app.review_with_fallback의 run_parallel)가 맡는다.
+    본교 지침은 과목명으로 고른 항목 섹션만 넣는다(guide_focus).
+    """
     extra = {"model": model} if model else {}
     all_findings: list[dict] = []
     for subject, content in segments:
-        findings = review_text_masked(content, major, api_key, custom_words, mask_map, **extra)
+        # 지침이 꺼져 있으면 guide_focus는 의미가 없으니 넘기지 않는다(기존 호출 형태 유지).
+        focus = review_guide_focus(subject) if _sg.is_active() else None
+        kw = dict(extra, guide_focus=focus) if focus else extra
+        findings = review_text_masked(content, major, api_key, custom_words, mask_map, **kw)
         for f in findings:
             f["subject"] = subject
         all_findings.extend(findings)
@@ -842,6 +1247,7 @@ def rewrite_with_gemini(
         _sg.with_guide(REWRITE_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
         model=model,
         temperature=0.3,
+        task="rewrite",
     )
     findings_lines = "\n".join(
         f"- 「{f['word']}」 (사유: {f['reason']}) → 추천: {f['suggestion_1']} / {f['suggestion_2']}"
@@ -928,10 +1334,11 @@ def suggest_sentence_alternatives(
 
     llm = _new_model(
         api_key,
-        _sg.with_guide(ALTERNATIVES_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
+        _sg.with_guide(ALTERNATIVES_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON, compact=True),
         model=model,
         temperature=0.4,
         json_mode=True,
+        task="alternatives",
     )
     parsed = _gemini_json(llm, build_alternatives_prompt(sentence, problems, major))
     out: list[str] = []
@@ -1286,7 +1693,9 @@ def generate_draft_with_gemini(
 ) -> str:
     """입력 자료를 바탕으로 세특 초안을 생성한다. previous_year: 작년 세특(참고 전용, 마스킹된 값)."""
     system_prompt = _sg.with_guide(DRAFT_SYSTEM_PROMPT, _sg.mode_for_category(category))
-    llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
+    llm = _new_model(
+        api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE, task="draft"
+    )
     prompt = build_draft_prompt(
         subject,
         major,
@@ -1340,7 +1749,9 @@ def refine_draft_with_gemini(
         system_prompt = DRAFT_SYSTEM_PROMPT
         guide_mode = _sg.mode_for_category(ctx.get("category") or "세특")
     system_prompt = _sg.with_guide(system_prompt, guide_mode)
-    llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
+    llm = _new_model(
+        api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE, task="refine"
+    )
     category = ctx.get("category") or "세특"
     parts = [f"[작성 항목]\n{category}"]
     data = []
@@ -1505,7 +1916,7 @@ def adjust_length_with_gemini(
     """
     llm = _new_model(
         api_key,
-        _sg.with_guide(ADJUST_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
+        _sg.with_guide(ADJUST_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON, compact=True),
         model=model,
         temperature=0.3,
         thinking=False,
@@ -1817,7 +2228,9 @@ def generate_activity_draft(
         (inputs or {}).get("evidence") or ""
     ).strip():
         user_prompt += "\n\n" + BEHAVIOR_NO_EVIDENCE_NOTE
-    llm = _new_model(api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE)
+    llm = _new_model(
+        api_key, system_prompt, model=model, temperature=DRAFT_TEMPERATURE, task="activity"
+    )
 
     text = fix_tilde_ranges(clean_ai_text(_gemini_text(llm, user_prompt)))
     check = check_draft(sec, text, inputs, custom_words)
@@ -2060,9 +2473,10 @@ def polish_natural(
     sent = apply_mask(original, mask_map)
     llm = _new_model(
         api_key,
-        _sg.with_guide(POLISH_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON),
+        _sg.with_guide(POLISH_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON, compact=True),
         model=model,
         temperature=0.4,
+        task="polish",
     )
 
     mods = ungrounded_modifiers(original, source)

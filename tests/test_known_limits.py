@@ -384,12 +384,11 @@ def test_attempt_login_never_hard_locks_legit_user_under_global_attack():
         clock.t += 2
     assert g.level() >= 1
     assert slept and max(slept) <= AUTH_TOTAL_DELAY_CAP
-    # 정상 사용자(새 세션): 지연은 있지만 통과한다
+    # 정상 사용자(새 세션): 전체 실패가 많아도 맞는 암호는 지연 없이 통과한다(지연은 실패 응답에만)
     slept.clear()
     user = {}
     out, delay = attempt_login("right", "right", user, lim, g, sleeper=slept.append)
-    assert out == "ok" and delay > 0 and slept == [delay]
-    assert delay <= AUTH_TOTAL_DELAY_CAP
+    assert out == "ok" and delay == 0 and slept == []
     # 세션 잠금은 그 세션에만(8회) — 다른 세션은 계속 시도 가능
     s = {}
     for _ in range(8):
@@ -630,5 +629,5 @@ def test_app_login_global_escalation_with_injected_sleeper(make_app, monkeypatch
     assert any("평소보다 느립니다" in str(e.value) for e in at.error)
     _run(at, lambda a: a.text_input(key="app_password_input").input(pw).run())
     assert not at.exception
-    assert slept[-1] == pytest.approx(12.5)  # 세션 지연 0.5 + 전체 12
+    assert slept == [12.0]  # 맞는 암호는 지연 없이 통과(전체 지연은 실패 응답에만)
     assert at.session_state["auth_ok"] is True

@@ -290,7 +290,12 @@ def test_default_mode_stays_common(synth, fake_llm, name):
         except Exception:
             pass
     sys_p = fake_llm["calls"][0][0]
-    assert f"{MARK}-COMMON" in sys_p and f"{MARK}-BEHAV" not in sys_p
+    assert f"{MARK}-BEHAV" not in sys_p
+    if name == "rewrite":
+        assert f"{MARK}-COMMON" in sys_p
+    else:
+        # 비용 감사 2차(의도 변경): 문체 전용 호출(polish·adjust)은 compact 지침 — 금지 섹션만 보낸다.
+        assert f"{MARK}-BAN" in sys_p and f"{MARK}-COMMON" not in sys_p
 
 
 def test_auto_polish_forwards_guide_mode(monkeypatch):

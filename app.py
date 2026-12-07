@@ -72,7 +72,7 @@ from core.formatting import (
     safe_csv_bytes,
     safe_xlsx_bytes,
 )
-from core import schoolguide
+from core import guideleak, schoolguide
 from core.guideleak import USER_MESSAGE as GUIDE_LEAK_MESSAGE
 from core.guideleak import GuideLeakError
 from core.export import build_student_bundle as build_zip  # ZIP 엔트리명은 safe_zip_names로 정리
@@ -182,6 +182,13 @@ from core.gemini import (
     assess_quality_with_gemini,
     auto_polish_text,
     capture_usage,
+    estimate_cost,
+    estimate_draft_cost_usd,
+    merge_usage,
+    price_for,
+    review_guide_focus,
+    promo_status,
+    track_usage,
     category_for_neis_item,
     polish_natural,
     generate_draft_with_gemini,
@@ -426,7 +433,9 @@ def render_undo_button(
 
 # 세션 전체 삭제 시에도 남겨 둘 키 (로그인 상태·세션 AI 호출 계량은 유지한다)
 AI_METER_KEY = "_ai_call_meter"
-CLEAR_KEEP_KEYS = frozenset({"auth_ok", AI_METER_KEY})
+# 세션 누적 토큰 사용량(모델별, 비용 추정 표시용). 모두 지우기에도 남긴다(이미 쓴 비용이라).
+AI_COST_LEDGER_KEY = "_ai_cost_ledger"
+CLEAR_KEEP_KEYS = frozenset({"auth_ok", AI_METER_KEY, AI_COST_LEDGER_KEY})
 # 업로드 파일 해석 결과 세션 캐시 키 (read_uploaded_cached)
 UPLOAD_TEXT_CACHE_KEY = "_upload_text_cache"
 
@@ -506,9 +515,19 @@ POLISH_POLICY_NOTE = (
 )
 
 
+def _note_guide_leak() -> None:
+    """지침 유출 차단 횟수를 세션에 센다(일괄 작업 스레드에서는 세션 상태를 못 만지므로 건너뜀)."""
+    try:
+        if _in_script_thread():
+            guideleak.record_guide_leak(st.session_state)
+    except Exception:
+        pass
+
+
 def ai_fail_text(e: BaseException) -> str:
     """AI 호출 실패 안내(사유는 safe_error로 가린다). 지침 유출 차단은 전용 문구."""
     if isinstance(e, GuideLeakError):
+        _note_guide_leak()
         return f"❌ {GUIDE_LEAK_MESSAGE}"
     if isinstance(e, ActivityNotAllowed):
         return f"🚫 {e}"
@@ -548,6 +567,7 @@ def safe_error(e: BaseException, with_type: bool = True, extra=()) -> str:
 
     본교 지침 유출 차단(GuideLeakError)은 고정 안내 문구만 돌려준다(일괄 처리는 그 학생만 실패)."""
     if isinstance(e, GuideLeakError):
+        _note_guide_leak()
         return GUIDE_LEAK_MESSAGE
     msg = _safe_error(e, with_type=with_type, extra=extra)
     note_ai_error(msg)
@@ -706,7 +726,10 @@ def review_with_fallback(
     def _seg_job(i: int) -> tuple[list, bool, str]:
         subject, content = segments[i]
         try:
-            fs = review_text_masked(content, major_, api_key_, custom_words_, mmap)
+            # 본교 지침이 켜져 있으면 과목에 맞는 지침 섹션만 보낸다(토큰 절감, 과목 미상이면 전체).
+            _focus = review_guide_focus(subject) if _guide_on_now() else None
+            _fkw = {"guide_focus": _focus} if _focus else {}
+            fs = review_text_masked(content, major_, api_key_, custom_words_, mmap, **_fkw)
             ok_, err = True, ""
         except Exception as e:
             fs = rules_only_review(content, custom_words_, mmap)
@@ -2325,7 +2348,14 @@ def _global_auth_failures() -> GlobalFailureCounter:
 
     지속 단계 기준·창·상한은 _login_tiers() 설정을 따른다(프로세스당 1번 읽음).
     """
+    from core.appkit import login_flood_settings
+
     tiers = _login_tiers()
+    try:
+        _sec = st.secrets
+    except Exception:
+        _sec = None
+    flood = login_flood_settings(secrets=_sec)
     return GlobalFailureCounter(
         window_s=60.0,
         threshold=20,
@@ -2334,6 +2364,8 @@ def _global_auth_failures() -> GlobalFailureCounter:
         sustain_window_s=tiers["LP_GLOBAL_SUSTAIN_WINDOW"],
         sustain_threshold=int(tiers["LP_GLOBAL_FAIL_STEP"]),
         max_total_penalty=tiers["LP_GLOBAL_DELAY_MAX"],
+        hourly_cap=int(flood["LP_GLOBAL_HOURLY_CAP"]),
+        flood_delay=flood["LP_GLOBAL_FLOOD_DELAY"],
     )
 
 
@@ -2363,7 +2395,8 @@ def _on_password_submit() -> None:
     correct, _ = _read_app_password()
     state = st.session_state.setdefault(AUTH_STATE_KEY, {})
     glob = _global_auth_failures()
-    # 세션 지연(지수) + 전체 지연(급증·지속 단계) → 상한 대기 → 상수 시간 비교(bytes — 한글 암호도 안전).
+    # 상수 시간 비교(bytes — 한글 암호도 안전) → 실패일 때만 세션 지연(지수) + 전체 지연(급증·지속 단계,
+    # 시간당 상한 초과 시 균일 최대 지연). 맞는 암호는 지연 없이 통과(전체 실패가 교사를 막지 않게).
     # 전체 카운터는 늦추기만 하고 잠그지 않는다(세션 잠금은 그 세션에만).
     outcome, _delay = attempt_login(
         pw, correct, state, AUTH_LIMITER, glob, cap=_login_tiers()["LP_AUTH_DELAY_CAP"]
@@ -2373,7 +2406,7 @@ def _on_password_submit() -> None:
         st.session_state.pop(AUTH_MSG_KEY, None)
     elif outcome == "fail":
         msg = "❌ 암호가 올바르지 않습니다."
-        if glob.level() > 0:
+        if glob.level() > 0 or glob.flooded():
             msg += " (전체 실패가 많아 확인이 평소보다 느립니다.)"
         st.session_state[AUTH_MSG_KEY] = msg
 
@@ -2398,6 +2431,12 @@ def check_password() -> bool:
     if st.session_state.get("auth_ok"):
         # 통과 후에는 입력값을 세션에 남기지 않는다.
         st.session_state.pop(PASSWORD_INPUT_KEY, None)
+        # 짧은 암호 경고 — 로그인 전 화면에는 띄우지 않는다(공격자에게 약점 노출 방지). 값은 출력하지 않음.
+        from core.appkit import weak_password_notice
+
+        _weak = weak_password_notice(correct)
+        if _weak:
+            st.sidebar.warning(f"⚠️ {_weak}")
         return True
 
     render_brand_header_once()
@@ -2558,9 +2597,109 @@ def render_guide_applied() -> None:
         st.caption(SCHOOL_GUIDE_APPLIED)
 
 
+AI_COST_LEDGER: dict = st.session_state.get(AI_COST_LEDGER_KEY)
+if not isinstance(AI_COST_LEDGER, dict):
+    AI_COST_LEDGER = {}
+    st.session_state[AI_COST_LEDGER_KEY] = AI_COST_LEDGER
+
+# ── 비용 안내(모두 추정치) ── 가격·날짜는 core.gemini 가격표(MODEL_PRICES·PRICE_PROMO_END)를 따른다.
+_COST_BASE_MODEL = "gemini-3.6-flash"
+_COST_LITE_MODEL = "gemini-3.1-flash-lite"
+PRICE_NOTICE_BEFORE_DAYS = 60  # 할인 종료 며칠 전부터 안내할지
+PRICE_NOTICE_AFTER_DAYS = 31  # 종료 뒤 며칠 동안 '정상 가격으로 바뀜'을 안내할지
+COST_ESTIMATE_NOTE = "추정치이며 실제 청구액과 다를 수 있습니다."
+
+
+def model_cost_help(on: str | None = None) -> str:
+    """모델 도움말의 저가 모델 비용 문구 — 가격표에서 비율을 계산한다(기준일 on, 없으면 오늘)."""
+    lite = price_for(_COST_LITE_MODEL, on=on)
+    base = price_for(_COST_BASE_MODEL, on=on)
+    tail = "다만 분량 조절 품질이 낮습니다."
+    if not (lite and base and lite[0] and lite[1]):
+        return "속도·저가 우선(3.1 Flash-Lite)은 가장 빠르고 비용이 낮습니다. " + tail
+    d_lite = estimate_draft_cost_usd(_COST_LITE_MODEL, 1000, 500, on=on)
+    d_base = estimate_draft_cost_usd(_COST_BASE_MODEL, 1000, 500, on=on)
+    ratio = f", 초안 1건 기준 약 1/{d_base / d_lite:.1f}" if d_lite > 0 and d_base > 0 else ""
+    return (
+        "속도·저가 우선(3.1 Flash-Lite)은 가장 빠르고, 비용은 균형 모델 대비 "
+        f"입력 약 1/{base[0] / lite[0]:.0f}·출력 약 {lite[1] / base[1]:.1f}배{ratio}입니다(추정). "
+        + tail
+    )
+
+
+def price_notice_text(on: str | None = None) -> str:
+    """요금 할인 종료 안내 문구(없으면 ""). 종료 전에는 '오를 예정', 종료 뒤 잠시 '정상 가격 적용'."""
+    ps = promo_status(on=on)
+    left = ps["days_left"]
+    try:
+        y, m, d = (int(x) for x in ps["end"].split("-"))
+        end_txt = f"{y}년 {m}월 {d}일"
+    except ValueError:
+        end_txt = ps["end"]
+    if ps["phase"] == "promo":
+        if left > PRICE_NOTICE_BEFORE_DAYS:
+            return ""
+        return (
+            f"📢 AI 요금 할인 기간이 {end_txt}에 끝날 예정입니다. 그 뒤로는 기본·품질 모델 요금이 "
+            "약 2배가 됩니다(저가 모델은 그대로). 비용 추정도 날짜에 맞춰 자동으로 바뀝니다."
+        )
+    if -left > PRICE_NOTICE_AFTER_DAYS:
+        return ""
+    return (
+        f"ℹ️ AI 요금 할인 기간이 {end_txt}에 끝나 기본·품질 모델 비용을 정상 가격(할인 때의 약 2배)으로 "
+        "추정합니다."
+    )
+
+
+def session_cost_usd() -> float:
+    """이번 세션 누적 AI 비용 추정(USD). 일괄 작업 스레드가 장부를 고치는 중일 수 있어 사본으로 계산."""
+    snap = merge_usage({}, AI_COST_LEDGER)
+    return float(estimate_cost(snap)["total_usd"]) if snap else 0.0
+
+
+def render_cost_sidebar() -> None:
+    """사이드바: 세션 누적 비용(추정)·요금 변경 안내·다른 모델 대체 처리 안내."""
+    notice = price_notice_text()
+    if notice:
+        st.caption(notice)
+    snap = merge_usage({}, AI_COST_LEDGER)
+    if not snap:
+        return
+    usd = float(estimate_cost(snap)["total_usd"])
+    st.caption(f"💰 이번 세션 AI 사용 비용 약 ${usd:,.3f} — {COST_ESTIMATE_NOTE}")
+    mine = price_for(AI_MODEL) if AI_MODEL else None
+    pricier = [
+        m for m in snap
+        if m != AI_MODEL and mine and (price_for(m) or (0.0, 0.0))[1] > mine[1]
+    ]
+    if pricier:
+        st.caption(
+            "ℹ️ 일부 요청은 일시 오류로 단가가 더 높은 다른 모델이 대신 처리했습니다(비용 추정에 반영)."
+        )
+
+
+def render_draft_cost_estimate(
+    n: int, input_chars: int, target_len: int, polish: bool, unit: str = "명"
+) -> None:
+    """초안 생성 버튼 근처: 'N명 × 약 $x' 사전 추정 caption (호출 전 안내)."""
+    if n <= 0 or not AI_MODEL:
+        return
+    try:
+        per = estimate_draft_cost_usd(AI_MODEL, input_chars, target_len, polish=polish)
+    except Exception:
+        return
+    if per <= 0:
+        return
+    head = f"{n}{unit} × 약 ${per:,.4f} ≈ ${n * per:,.3f}" if n > 1 else f"1건 약 ${per:,.4f}"
+    st.caption(
+        f"💰 예상 비용 {head} — 다시 시도·분량 맞추기는 빠진 {COST_ESTIMATE_NOTE}"
+    )
+
+
 def _wrap(fn, metered: bool = True):
+    # track_usage: 실행 스레드(일괄 작업 스레드 포함)에서 쓴 토큰을 세션 장부에 더한다(비용 추정 표시용).
     return wrap_ai(
-        fn,
+        track_usage(fn, AI_COST_LEDGER),
         meter=AI_METER if metered else None,
         model_getter=_current_model,
         batch_getter=_current_batch,
@@ -3166,8 +3305,13 @@ with st.sidebar:
             st.caption(SCHOOL_GUIDE_CAPTION)
         else:
             st.caption(SCHOOL_GUIDE_FREE_KEY_CAPTION)
+        # 지침 추출 시도로 보이는 유출 차단이 세션에서 누적되면 이 세션은 지침 전송을 끈다.
+        _guide_leak_off = guideleak.guide_off_by_leaks(st.session_state)
+        if _guide_leak_off:
+            st.caption("지침 유출 차단이 반복되어 이 세션에서는 본교 지침 반영을 껐습니다.")
         GUIDE_CTX = schoolguide.GuideContext(
-            enabled=bool(_guide_on) and _guide_paid, banned_names=_guide_names
+            enabled=bool(_guide_on) and _guide_paid and not _guide_leak_off,
+            banned_names=_guide_names,
         )
 
     # 자주 바꾸지 않는 설정은 한 펼침에 모은다(펼침 안 위젯도 매 실행 그려지므로 값이 유지된다).
@@ -3179,7 +3323,8 @@ with st.sidebar:
             "AI 모델",
             list(MODEL_CHOICES.keys()),
             key="model_choice",
-            help="균형(3.6 Flash)이 자체 평가에서 품질·속도 모두 무난하여 기본값입니다. 품질 우선(3.8 Flash)은 가장 정밀하지만 3배 가량 느립니다. 속도·저가 우선(3.1 Flash-Lite)은 가장 빠르고 비용이 약 1/8이지만 분량 조절 품질이 낮습니다.",
+            help="균형(3.6 Flash)이 자체 평가에서 품질·속도 모두 무난하여 기본값입니다. 품질 우선(3.8 Flash)은 가장 정밀하지만 3배 가량 느립니다. "
+            + model_cost_help(),
         )
         # 세션별 모델: 프로세스 전역 set_active_model은 여러 사용자가 공유하므로 쓰지 않고,
         # 세션 상태에 두어 모든 core.gemini 호출에 model=로 넘긴다(아래 wrap_ai).
@@ -3251,6 +3396,9 @@ with st.sidebar:
         on_click=clear_all_session,
         help="공용 PC라면 사용 후 눌러 주세요. 입력·결과·이력·되돌리기·이미지 미리보기를 모두 지웁니다.",
     )
+
+    # 비용 안내(추정): 세션 누적 비용은 직전 실행까지의 사용량(사이드바가 본문보다 먼저 그려짐).
+    render_cost_sidebar()
 
     # 세션 AI 호출 상한 안내 (값 자체는 secrets LP_SESSION_CALL_CAP, 화면에는 횟수만)
     if AI_METER.near_limit():
@@ -3709,7 +3857,13 @@ def read_table_cached(f):
             except UnicodeDecodeError:
                 df = pd.read_csv(io.BytesIO(raw), encoding="cp949", nrows=nrows)
         else:
+            from core.parsing import check_xlsx_bytes
+
+            check_xlsx_bytes(raw)  # 압축 폭탄(ZIP 엔트리 수·해제 합계·압축률) 사전 차단
             df = pd.read_excel(io.BytesIO(raw), nrows=nrows)
+        from core.parsing import check_table_columns
+
+        check_table_columns(df)  # 열 수 상한(MAX_TABLE_COLS)
         truncated = len(df) > MAX_TABLE_ROWS
         if truncated:
             df = df.head(MAX_TABLE_ROWS)
@@ -6351,6 +6505,27 @@ else:
     # 보내기 전에 자동으로 가릴 표현을 보여 주고, 오탐은 제외할 수 있게 한다.
     render_auto_mask_note(draft_gate_auto)
     draft_ok = render_risk_gate(draft_gate_texts, "risk_ack_draft", draft_gate_map)
+
+    # 비용 사전 안내(추정): 일괄이면 학생 수 × 1명당, 단일이면 1건(2버전이면 ×2).
+    try:
+        if len(eval_files) > 1 or is_eval_table:
+            try:
+                _cost_n = len(rows_) if is_eval_table else min(len(eval_files), MAX_BATCH)
+            except NameError:  # 엑셀 행을 아직 읽지 못함
+                _cost_n = 0
+            _common = sum(len(t or "") for t in [performance_text, subject, major, *style_examples])
+            _per = sum(len(t or "") for t in gate_evals) // max(_cost_n, 1)
+            render_draft_cost_estimate(_cost_n, _common + _per, target_len, bool(auto_polish))
+        else:
+            render_draft_cost_estimate(
+                2 if dual_draft else 1,
+                sum(len(t or "") for t in draft_gate_texts),
+                target_len,
+                bool(auto_polish),
+                unit="버전",
+            )
+    except Exception:
+        pass  # 안내 문구 실패가 생성 흐름을 막지 않게
 
     gen = st.button(
         "✍️ 초안 생성",

@@ -210,6 +210,7 @@ class GlobalFailureCounter:
     """
 
     MAX_LEVEL = 6
+    HOUR_WINDOW = 3600.0
 
     def __init__(
         self,
@@ -222,6 +223,8 @@ class GlobalFailureCounter:
         sustain_window_s: float = 900.0,
         sustain_threshold: int = 60,
         max_total_penalty: float = 20.0,
+        hourly_cap: int = 300,
+        flood_delay: float = 60.0,
     ):
         self.window_s = window_s
         self.threshold = threshold
@@ -231,11 +234,15 @@ class GlobalFailureCounter:
         self.sustain_window_s = max(float(sustain_window_s), float(window_s))
         self.sustain_threshold = int(sustain_threshold)
         self.max_total_penalty = max(float(max_total_penalty), float(max_penalty))
+        # 시간당 실패 상한: 넘으면 모든 실패 응답에 같은 최대 지연(flood_delay). 잠금은 아니다.
+        self.hourly_cap = int(hourly_cap)
+        self.flood_delay = float(flood_delay)
+        self._keep_s = max(self.sustain_window_s, self.HOUR_WINDOW)
         self._lock = threading.Lock()
         self._times: deque = deque()
 
     def _trim(self, now: float) -> None:
-        while self._times and now - self._times[0] > self.sustain_window_s:
+        while self._times and now - self._times[0] > self._keep_s:
             self._times.popleft()
 
     def record(self) -> None:
@@ -247,17 +254,38 @@ class GlobalFailureCounter:
             while len(self._times) > 10_000:
                 self._times.popleft()
 
-    def _counts(self) -> tuple[int, int]:
-        """(짧은 창 실패 수, 긴 창 실패 수)."""
+    def _counts3(self) -> tuple[int, int, int]:
+        """(짧은 창 실패 수, 지속 창 실패 수, 1시간 실패 수)."""
         with self._lock:
             now = self.clock()
             self._trim(now)
-            short = 0
+            short = sustain = hour = 0
             for t in reversed(self._times):
-                if now - t > self.window_s:
+                age = now - t
+                if age <= self.window_s:
+                    short += 1
+                if age <= self.sustain_window_s:
+                    sustain += 1
+                if age <= self.HOUR_WINDOW:
+                    hour += 1
+                else:
                     break
-                short += 1
-            return short, len(self._times)
+            if self._keep_s > self.HOUR_WINDOW:
+                sustain = sum(1 for t in self._times if now - t <= self.sustain_window_s)
+            return short, sustain, hour
+
+    def _counts(self) -> tuple[int, int]:
+        """(짧은 창 실패 수, 지속 창 실패 수)."""
+        short, sustain, _ = self._counts3()
+        return short, sustain
+
+    def hourly(self) -> int:
+        """최근 1시간 실패 수."""
+        return self._counts3()[2]
+
+    def flooded(self) -> bool:
+        """시간당 실패 상한(hourly_cap)을 넘었는지 — 넘으면 실패 응답마다 flood_delay(균일)."""
+        return self.hourly_cap > 0 and self.hourly() > self.hourly_cap
 
     def recent(self) -> int:
         return self._counts()[0]
@@ -314,11 +342,33 @@ def login_tier_settings(env=None, secrets=None) -> dict[str, float]:
 
     env 기본은 os.environ, secrets는 dict 비슷한 객체(없으면 무시). 읽기 오류는 기본값으로 대신한다.
     """
+    out = _read_specs(LOGIN_TIER_SPECS, env, secrets)
+    out["LP_GLOBAL_FAIL_STEP"] = float(int(out["LP_GLOBAL_FAIL_STEP"]))
+    return out
+
+
+# ── 시간당 실패 상한(병렬 대입 방어) — 넘으면 모든 '실패' 응답에 같은 최대 지연. 맞는 암호는 지연 없이 통과 ──
+# LP_GLOBAL_HOURLY_CAP   300   30 ~ 100000   최근 1시간 전체 실패가 이 수를 넘으면 실패마다 균일 지연
+# LP_GLOBAL_FLOOD_DELAY  60    5 ~ 300       그때 실패 응답 지연(초)
+LOGIN_FLOOD_SPECS: dict[str, tuple[float, float, float]] = {
+    "LP_GLOBAL_HOURLY_CAP": (300, 30, 100_000),
+    "LP_GLOBAL_FLOOD_DELAY": (60, 5, 300),
+}
+
+
+def login_flood_settings(env=None, secrets=None) -> dict[str, float]:
+    """LOGIN_FLOOD_SPECS 값(환경변수 > secrets > 기본값, 범위로 자름)."""
+    out = _read_specs(LOGIN_FLOOD_SPECS, env, secrets)
+    out["LP_GLOBAL_HOURLY_CAP"] = float(int(out["LP_GLOBAL_HOURLY_CAP"]))
+    return out
+
+
+def _read_specs(specs, env, secrets) -> dict[str, float]:
     import os
 
     env = os.environ if env is None else env
     out: dict[str, float] = {}
-    for name, (default, lo, hi) in LOGIN_TIER_SPECS.items():
+    for name, (default, lo, hi) in specs.items():
         raw = None
         try:
             raw = env.get(name)
@@ -330,8 +380,20 @@ def login_tier_settings(env=None, secrets=None) -> dict[str, float]:
             except Exception:
                 raw = None
         out[name] = _setting_num(raw, default, lo, hi)
-    out["LP_GLOBAL_FAIL_STEP"] = float(int(out["LP_GLOBAL_FAIL_STEP"]))
     return out
+
+
+MIN_PASSWORD_LEN = 10
+WEAK_PASSWORD_NOTICE = (
+    "관리자 안내: 접근 암호(APP_PASSWORD)가 10자 미만으로 짧습니다. "
+    "추측하기 어려운 10자 이상 문자열로 바꿔 주세요(secrets 설정)."
+)
+
+
+def weak_password_notice(password) -> str:
+    """암호가 설정돼 있고 MIN_PASSWORD_LEN 미만이면 안내 문구, 아니면 "". 암호 값은 문구에 넣지 않는다."""
+    n = len(str(password or ""))
+    return WEAK_PASSWORD_NOTICE if 0 < n < MIN_PASSWORD_LEN else ""
 
 
 def auth_sleep(seconds: float) -> None:
@@ -350,9 +412,12 @@ def attempt_login(
     sleeper=None,
     cap: float = AUTH_TOTAL_DELAY_CAP,
 ) -> tuple[str, float]:
-    """암호 1회 시도: 세션 잠금 확인 → (세션 지연 + 전체 지연, 상한 cap) 대기 → 상수 시간 비교.
+    """암호 1회 시도: 세션 잠금 확인 → 상수 시간 비교 → 실패일 때만 지연.
 
     반환 (결과, 대기 초): 결과는 'empty' | 'locked' | 'ok' | 'fail'.
+    - 성공은 지연 없이 곧바로 통과한다(전체 실패 급증이 정상 로그인을 막는 DoS 방지).
+    - 실패 응답만 (세션 지연 + 전체 지연, 상한 cap)을 기다린다. 전체 실패가 시간당 상한
+      (glob.hourly_cap)을 넘으면 실패마다 균일 최대 지연(glob.flood_delay, cap과 무관).
     잠금(세션 max_fails)은 그 세션에만 걸리고, 전체 카운터는 지연만 늘린다(하드 잠금 없음).
     sleeper가 없으면 이 모듈의 auth_sleep을 호출 시점에 찾아 쓴다(테스트에서 바꿔 끼울 수 있게).
     """
@@ -363,17 +428,24 @@ def attempt_login(
         return "empty", 0.0
     if limiter.locked_for(state) > 0:
         return "locked", 0.0
-    delay = limiter.delay_for(state) + (glob.penalty() if glob is not None else 0.0)
-    delay = max(0.0, min(delay, float(cap)))
-    if delay > 0:
-        (sleeper or globals()["auth_sleep"])(delay)
     good = str(correct or "")
     if good and hmac.compare_digest(pw.encode("utf-8"), good.encode("utf-8")):
         limiter.record_success(state)
-        return "ok", delay
+        return "ok", 0.0
+    # 실패: 이번 시도 전 기준의 세션·전체 지연(기존 수치와 같게) → 기록 → 대기
+    delay = limiter.delay_for(state)
+    flood = False
+    if glob is not None:
+        delay += glob.penalty()
+        flood = glob.flooded()
+    delay = max(0.0, min(delay, float(cap)))
+    if flood:
+        delay = max(0.0, float(getattr(glob, "flood_delay", delay)))
     limiter.record_failure(state)
     if glob is not None:
         glob.record()
+    if delay > 0:
+        (sleeper or globals()["auth_sleep"])(delay)
     return "fail", delay
 
 

@@ -145,11 +145,32 @@ def _has(title: str, kws) -> bool:
     return any(k in title for k in kws)
 
 
-def select_sections(text: str, mode: str) -> str:
-    """모드에 맞는 섹션만 이어 붙인다. review는 전부, 알 수 없는 모드는 공통+금지."""
+_BAN = ("금지",)
+
+
+def select_sections(
+    text: str, mode: str, *, compact: bool = False, focus: str | None = None
+) -> str:
+    """모드에 맞는 섹션만 이어 붙인다. review는 전부, 알 수 없는 모드는 공통+금지.
+
+    compact: 문체만 다루는 호출(다듬기·분량·대안)용 — '금지' 섹션만(머리말·공통·항목 섹션 제외,
+      단 behavior는 행동특성 섹션 유지). 토큰 절감용이며, 쓰면 안 되는 내용을 다시 넣지 않게 하는
+      데 필요한 부분만 남긴다.
+    focus: review에서 검토 대상 항목(subject·behavior·club 등)을 알면 머리말+공통+금지+그 항목만.
+      없거나 알 수 없는 값이면(과목 미상·전체 검토) 이전처럼 전부.
+    """
     secs = split_sections(text)
+    if compact:
+        # 행특은 '본교' 필수 규칙(부정적 특성 근거)이 항목 섹션에 있어, 어조를 바꾸는 다듬기에서도 유지한다.
+        keep = _MODE_SECTION[MODE_BEHAVIOR] if mode == MODE_BEHAVIOR else ()
+        return "\n\n".join(
+            body for t, body in secs if t and (_has(t, _BAN) or (keep and _has(t, keep)))
+        )
     if mode == MODE_REVIEW:
-        return "\n\n".join(body for _t, body in secs)
+        if focus and focus in _MODE_SECTION:
+            mode = focus
+        else:
+            return "\n\n".join(body for _t, body in secs)
     wanted = _MODE_SECTION.get(mode, ())
     out = []
     for title, body in secs:
@@ -217,16 +238,24 @@ def configured_banned_names() -> list[str]:
     return _clean_names(vals)
 
 
-def guide_for(mode: str, banned_names=(), text: str | None = None) -> str:
+def guide_for(
+    mode: str,
+    banned_names=(),
+    text: str | None = None,
+    *,
+    compact: bool = False,
+    focus: str | None = None,
+) -> str:
     """모드에 맞게 발췌·정리한 지침(없으면 ""). text를 주면 불러오기 대신 그 값을 쓴다.
 
     banned_names에는 SCHOOL_GUIDE_BANNED(Secrets·환경변수) 목록을 언제나 더한다.
+    compact·focus는 select_sections 참고(기본값이면 이전과 같다).
     """
     raw = load_guide() if text is None else _normalize(text)
     if not raw:
         return ""
     names = list(banned_names or ()) + configured_banned_names()
-    return sanitize(select_sections(raw, mode), names)
+    return sanitize(select_sections(raw, mode, compact=compact, focus=focus), names)
 
 
 # ── 프롬프트 블록 ──
@@ -296,20 +325,28 @@ SELF_CLUB_BLOCKED_MESSAGE = (
 )
 
 
-def block_for(mode: str) -> str:
+def block_for(mode: str, *, compact: bool = False, focus: str | None = None) -> str:
     """현재 문맥이 지침을 켰으면 해당 모드 블록, 아니면 "" (예외를 올리지 않음)."""
     ctx = _ACTIVE.get()
     if ctx is None or not ctx.enabled:
         return ""
     try:
-        return build_block(guide_for(mode, ctx.banned_names), mode)
+        return build_block(
+            guide_for(mode, ctx.banned_names, compact=compact, focus=focus), mode
+        )
     except Exception:
         return ""
 
 
-def with_guide(system_prompt: str, mode: str) -> str:
-    """시스템 지시문 + (켜져 있으면) 지침 블록. 꺼져 있으면 system_prompt 그대로."""
-    block = block_for(mode)
+def with_guide(
+    system_prompt: str, mode: str, *, compact: bool = False, focus: str | None = None
+) -> str:
+    """시스템 지시문 + (켜져 있으면) 지침 블록. 꺼져 있으면 system_prompt 그대로.
+
+    compact=True: 문체 전용 호출 — 지침의 '금지' 섹션만 넣는다(활용 원칙 GUIDE_RULES는 그대로).
+    focus: review 모드에서 검토 항목을 알 때 그 항목 섹션만(mode_for_category(과목명) 값).
+    """
+    block = block_for(mode, compact=compact, focus=focus)
     return f"{system_prompt}\n\n{block}\n" if block else system_prompt
 
 

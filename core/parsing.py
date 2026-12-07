@@ -94,6 +94,46 @@ def _check_zip(zf: zipfile.ZipFile) -> None:
         raise ValueError(_TOO_BIG_MSG)
 
 
+MAX_TABLE_COLS = 200  # 명렬표·엑셀 자기평가서 열 수 상한(정상 표는 수십 열 이하)
+
+_TOO_MANY_COLS_MSG = (
+    "표의 열이 너무 많아 읽을 수 없습니다(최대 {max:,}열). 필요한 열만 남겨 다시 올려 주세요."
+)
+_NOT_XLSX_MSG = "엑셀(xlsx) 파일 형식이 아니거나 손상되었습니다. 다시 저장해 올려 주세요."
+
+
+def check_xlsx_bytes(data: bytes) -> None:
+    """xlsx(ZIP) 압축 폭탄 사전 검사: pandas/openpyxl로 열기 전에 엔트리 수·해제 합계·압축률을 본다.
+
+    openpyxl은 엔트리를 헤더에 적힌 크기까지만 풀므로(넘치면 CRC 오류) 헤더 검사로 충분하다.
+    문제가 있으면 사용자에게 보여도 되는 문구로 ValueError.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            _check_zip(zf)
+    except zipfile.BadZipFile:
+        raise ValueError(_NOT_XLSX_MSG) from None
+
+
+def check_table_columns(df, max_cols: int | None = None) -> None:
+    """읽은 표의 열 수가 상한(MAX_TABLE_COLS)을 넘으면 ValueError."""
+    limit = MAX_TABLE_COLS if max_cols is None else int(max_cols)
+    if int(getattr(df, "shape", (0, 0))[1]) > limit:
+        raise ValueError(_TOO_MANY_COLS_MSG.format(max=limit))
+
+
+_XML_DTD_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
+
+
+def _reject_xml_dtd(xml: bytes) -> None:
+    """DTD·엔티티 선언이 든 XML은 거부(billion laughs·외부 엔티티 방어; 새 의존성 없이).
+
+    정상 DOCX 본문(word/document.xml)에는 DOCTYPE이 없다. UTF-16 문서도 잡도록 NUL을 뺀 뒤 본다.
+    """
+    if _XML_DTD_RE.search(xml) or _XML_DTD_RE.search(xml.replace(b"\x00", b"")):
+        raise ValueError("문서 내부 구조가 비정상입니다(DTD 선언). 다른 형식으로 저장해 올려 주세요.")
+
+
 def _read_zip_entry(zf: zipfile.ZipFile, name: str, budget: list[int]) -> bytes:
     """엔트리를 남은 예산(budget[0]) 이하로만 읽는다. 헤더 크기를 속인 파일도 막는다."""
     with zf.open(name) as f:
@@ -181,6 +221,7 @@ def extract_docx_text(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         _check_zip(zf)
         xml = _read_zip_entry(zf, "word/document.xml", [MAX_DECOMPRESSED_BYTES])
+    _reject_xml_dtd(xml)
     root = ET.fromstring(xml)
     t_tag, br_tag, cr_tag, tab_tag = (f"{ns}t", f"{ns}br", f"{ns}cr", f"{ns}tab")
     paragraphs = []

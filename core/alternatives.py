@@ -100,6 +100,8 @@ def compliant_alternatives(alts, flagged_words=(), custom_words=()) -> list[str]
 
 
 # 대략적 토큰 추정: 시스템 지시문 ~1,200 토큰 + 문장, 출력(사고 포함) 넉넉히.
+# 대안 호출의 사고 토큰은 core.gemini.THINKING_BUDGETS["alternatives"](기본 1,024)로 제한되므로
+# 1,500은 사고+출력의 상한으로 충분하다(상한을 끄면 실제가 더 클 수 있음).
 _SYS_TOKENS = 1_200
 _OUT_BASE_TOKENS = 1_500
 
@@ -108,14 +110,10 @@ OBSERVED_KEEP = 10  # 실제 사용량 기록은 최근 10회만
 
 
 def _price_for(model: str, on: str | None):
-    from core.gemini import MODEL_PRICES, POST_PROMO_PRICES, PRICE_PROMO_END
+    """가격표 단가(core.gemini.price_for — 할인 종료일 반영 단일 출처)."""
+    from core.gemini import price_for
 
-    import datetime as _dt
-
-    day = on or _dt.date.today().isoformat()
-    return (POST_PROMO_PRICES.get(model) if day > PRICE_PROMO_END else None) or MODEL_PRICES.get(
-        model or ""
-    )
+    return price_for(model, on=on)
 
 
 def _num(v) -> int:
