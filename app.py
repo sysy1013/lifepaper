@@ -171,7 +171,7 @@ from core.workfile import (
     preset_mask_words,
     snapshot_summary,
 )
-from core.textclean import normalize_input, normalize_spaces, strip_invisible
+from core.textclean import normalize_input
 from core.gemini import (
     ACTIVITY_AI_NOTICE,
     AI_DRAFT_NOTICE,
@@ -516,6 +516,13 @@ AUTO_EXPAND_LABEL = "📏 분량 자동 보정 (짧으면 입력 내용 안에�
 AUTO_EXPAND_KEY = "auto_expand"
 DRAFT_EXPAND_NOTE_KEY = "draft_expand_note"
 BATCH_POST_TITLE = "반 전체 한 번에 다듬기"
+# 초안 화면 단순화(고령 교사 클릭 줄이기): 자주 안 바꾸는 설정은 접고, 보조 AI 기능은 한 곳에 모은다.
+DRAFT_SETTINGS_LABEL = "⚙️ 세부 설정 (보통은 그대로 두세요)"
+MORE_FIX_LABEL = "🛠️ 더 고치기 (필요할 때만)"
+NEIS_EXPORT_TITLE = "📋 NEIS용 복사/다운로드"
+NEIS_DOWNLOAD_LABEL = "📥 NEIS용 파일 내려받기"
+SIGNAL_OK_TEXT = "✅ 자동 점검 통과 — 교사 확인 후 입력해 주세요"
+FIX_LIST_TITLE = "고칠 곳"
 POLISH_TOGGLE_LABEL = "✍️ 문장 다듬기 — 같은 어미·상투 표현 줄이기 (AI 호출 1회 추가)"
 NO_FINDINGS_MESSAGE = (
     "✅ 규칙·AI 점검에서 찾은 항목이 없습니다. 위반이 없다는 보장은 아니니, "
@@ -644,7 +651,7 @@ NO_NOTES_COL = "(사용 안 함)"
 NO_PREV_COL = "(사용 안 함)"
 MAJOR_COL_HINT = (
     "학생마다 진로가 다르면 이 열을 지정하세요. "
-    "비워 두면 사이드바의 진로가 모든 학생에게 적용됩니다."
+    "비워 두면 위 '희망 진로/학과' 칸의 진로가 모든 학생에게 적용됩니다."
 )
 
 
@@ -2237,7 +2244,7 @@ def render_guide() -> None:
         with st.container(border=True):
             st.markdown("### 🔍 검토 흐름")
             st.markdown(
-                "1️⃣ 설정 — 사이드바: 희망 진로 · 가릴 단어 / 화면 맨 위: 생기부 항목 · 분량 기준\n\n"
+                "1️⃣ 설정 — 사이드바: 가릴 단어 / 화면 맨 위: 생기부 항목 · 분량 기준 · 희망 진로\n\n"
                 f"2️⃣ 입력 — **{FILE_INPUT_METHOD}**(txt · hwp · hwpx · docx · pdf 여러 개, "
                 f"또는 반 전체 명렬표 xlsx · csv 1개) · **{PASTE_INPUT_METHOD}** · **{IMAGE_INPUT_METHOD}**\n\n"
                 f"3️⃣ **{RUN_REVIEW_LABEL}**\n\n"
@@ -2249,13 +2256,13 @@ def render_guide() -> None:
         with st.container(border=True):
             st.markdown("### ✍️ 초안 흐름")
             st.markdown(
-                "1️⃣ 작성 영역 · 분량 기준 선택 → 과목명 · 수행평가 활동 내용 입력\n\n"
+                "1️⃣ 작성 영역 · 분량 기준 선택 → 과목명 · 희망 진로 · 수행평가 활동 내용 입력\n\n"
                 "2️⃣ 자기평가서 — 파일 여러 개, 엑셀 양식 1개, 또는 **캡처·사진 이미지**(1명분) (없어도 진행 가능)\n\n"
-                "3️⃣ (선택) 예시 세특 문체 참고 · **📚 작년 세특**(학년 연속성) · "
-                "**⚖️ 2버전 생성 후 비교** 토글\n\n"
-                "4️⃣ **✍️ 초안 생성**\n\n"
-                f"5️⃣ 다듬기 — 피드백 반영 재생성 · **{LENGTH_FIT_LABEL}** · 품질 진단 · 오탈자 검사 · "
-                "검출 문장 **💡 대안 받기**"
+                f"3️⃣ (선택) **{DRAFT_SETTINGS_LABEL}** — 목표 분량 · 2버전 비교 · 예시 세특 · 작년 세특\n\n"
+                "4️⃣ **✍️ 초안 생성** → 맨 위 점검 결과 한 줄 확인 → **📋 NEIS용 복사/다운로드**\n\n"
+                f"5️⃣ 필요할 때만 **{MORE_FIX_LABEL}** — 피드백 반영 재생성 · 품질 진단 · 오탈자 검사 · "
+                "검출 문장 **💡 대안 받기**\n\n"
+                f"다음 학생은 화면 위 **{NEW_STUDENT_LABEL}**"
             )
 
     # ── (b) 파일 형식 안내 ──
@@ -2558,6 +2565,8 @@ PERSIST_KEYS = (
     "act_sec_import_method",
     "act_sec_club_type",
     "batch_send_preview",
+    # 희망 진로/학과: 입력칸이 모드별 본문에 있어 모드를 바꿔도 값이 남아야 한다.
+    "major",
 )
 PERSIST_PREFIXES = ("act_sec_in_", "act_sec_feedback_")
 _IMAGE_PREFIXES = ("", "eval_", "act_", "act_sec_img_")
@@ -3311,13 +3320,9 @@ with st.sidebar:
     if _preset_school:
         st.caption(f"🏫 학교 프리셋의 학교 이름 {len(_preset_school)}개도 항상 가립니다.")
 
-    render_side_label("학생")
-    major = st.text_input(
-        "학생의 희망 진로/학과",
-        placeholder="예: 의예과, 컴퓨터공학과, 교육학과 …",
-        help="검토 시 대체 표현 추천, 초안 작성 시 진로 연계 서술에 활용됩니다.",
-        key="major",
-    )
+    # 희망 진로/학과 입력칸은 본문(입력란 근처)으로 옮겼다(render_major_input). 위젯보다 먼저 읽는
+    # 곳(게이트·전송 맵)은 세션 값을 쓰고, 입력칸이 그려지면 그 실행의 값으로 다시 맞춘다.
+    major = str(st.session_state.get("major") or "")
 
     # 학교 프리셋: 학교 이름(마스킹·금칙어) · 학교 금칙어 · 분량 기본값. 작업 파일에 함께 저장된다.
     _preset_items = [PRESET_NONE] + list(NEIS_LIMITS.keys())
@@ -3681,6 +3686,78 @@ def register_known_names(names) -> None:
     if all(w in words for w in cur):
         return
     mask_map = build_mask_map(merge_mask_words(parse_custom_words(mask_words_raw), cur))
+
+
+MAJOR_INPUT_LABEL = "학생의 희망 진로/학과 (선택)"
+
+
+def render_major_input() -> str:
+    """희망 진로/학과 입력칸(본문 입력란 근처). key=major — 모드마다 한 곳에서만 그린다.
+
+    전역 major를 이 실행의 값으로 맞춘다(이후 게이트·마스킹 맵·전송이 같은 값을 쓴다).
+    """
+    global major
+    major = st.text_input(
+        MAJOR_INPUT_LABEL,
+        placeholder="예: 의예과, 컴퓨터공학과, 교육학과 …",
+        help="검토 때는 대체 표현 추천에, 초안 쓰기 때는 진로와 이어지는 서술에 씁니다. "
+        "보내기 전 이름 등은 다른 입력과 똑같이 가립니다.",
+        key="major",
+    )
+    return major
+
+
+# ── 🧑‍🎓 새 학생: 다음 학생으로 넘어갈 때 이전 학생 입력·결과만 지운다 ──
+NEW_STUDENT_LABEL = "🧑‍🎓 새 학생"
+NEW_STUDENT_DONE_KEY = "_new_student_msg"
+# 남길 것: 로그인·호출 계량·비용, 보안 누적값(지침 유출 차단·로그인 제한), 명단 이름(항상 가림),
+# 학교 프리셋·사용자 금칙어·설정·모델·모드·입력 방식. 나머지(입력·결과·확인 체크·되돌리기 등)는 지운다.
+def new_student_keep_keys() -> frozenset:
+    # 함수로 둔다: 일부 키 상수(ACT_SEC_CHOICE_KEY·ALT_USAGE_KEY 등)는 아래에서 정의된다.
+    return frozenset(set(CLEAR_KEEP_KEYS) | {
+        AUTH_STATE_KEY, AUTH_MSG_KEY, AI_KEY_ERROR_FLAG, ALT_USAGE_KEY,
+        guideleak.LEAK_COUNT_KEY, ROSTER_NAMES_KEY,
+        MODE_KEY, ACT_SEC_CHOICE_KEY, NEIS_ITEM_KEY, LEN_UNIT_KEY,
+        PRESET_SCHOOL_KEY, PRESET_BANNED_KEY, PRESET_ITEM_KEY, PRESET_UNIT_KEY, PRESET_TARGET_KEY,
+        "custom_words_raw", "auto_mask", "auto_polish", AUTO_EXPAND_KEY,
+        "model_choice", "model_name", SCHOOL_GUIDE_TOGGLE_KEY, WORKFILE_CTX_KEY,
+        "ignored_words", "seen_guide_hint", "history",
+        "review_input_method", "eval_input_method", "activity_input_method",
+        "act_sec_import_method", "act_sec_club_type", "dual_draft", "draft_subject",
+        "batch_send_preview",
+    })
+
+
+def new_student_session() -> None:
+    """on_click(위젯 생성 전): 이전 학생 입력·결과·위험 확인 체크를 지우고 설정은 남긴다.
+
+    지우기 전에 '가릴 단어'에 적어 둔 이름을 명단 이름(항상 가림)으로 옮겨, 이전 학생 이름이
+    새 학생 글에 섞여도 계속 가려지게 한다(마스킹 약화 방지).
+    """
+    ss = st.session_state
+    carried = parse_custom_words(str(ss.get("mask_words_raw") or ""))
+    if carried:
+        cur = [w for w in (ss.get(ROSTER_NAMES_KEY) or []) if isinstance(w, str)]
+        cur = cur + [w for w in carried if w not in cur]
+        ss[ROSTER_NAMES_KEY] = cur[-ROSTER_NAMES_MAX:]
+    keep = new_student_keep_keys()
+    for k in list(ss.keys()):
+        if k not in keep:
+            del ss[k]
+    ss[NEW_STUDENT_DONE_KEY] = True
+
+
+def render_new_student_button() -> None:
+    """모드 선택 바로 아래: 다음 학생으로 넘어가기 버튼 + 지운 뒤 한 줄 안내."""
+    st.button(
+        NEW_STUDENT_LABEL,
+        key="btn_new_student",
+        on_click=new_student_session,
+        help="이전 학생의 입력·결과·확인 체크를 지우고 다음 학생을 씁니다. 학교 설정·금칙어·모델은 "
+        "그대로 둡니다. 적어 둔 '가릴 단어'는 계속 가립니다.",
+    )
+    if st.session_state.pop(NEW_STUDENT_DONE_KEY, False):
+        st.success("🧑‍🎓 새 학생을 쓸 준비가 되었습니다. 이전 학생 이름은 계속 가립니다.")
 
 
 AUTO_MASK_OFF_WARNING = (
@@ -4161,8 +4238,8 @@ def render_polish_note(note: str) -> None:
         )
 
 
-def render_ungrounded_modifiers(draft: str, source_values) -> None:
-    """교사 확인 항목: 초안에 있으나 입력 자료에는 없는 평가 부사·수식어(고정 어휘)."""
+def render_ungrounded_modifiers(draft: str, source_values) -> int:
+    """교사 확인 항목: 초안에 있으나 입력 자료에는 없는 평가 부사·수식어(고정 어휘). 찾은 수를 돌려준다."""
     src = "\n".join(v for v in (source_values or []) if isinstance(v, str))
     mods = ungrounded_modifiers(draft or "", src)
     if mods:
@@ -4170,6 +4247,7 @@ def render_ungrounded_modifiers(draft: str, source_values) -> None:
             "🔎 입력에 없는 수식어: " + ", ".join(f"「{safe_md(w)}」" for w in mods[:8])
             + " — 입력 자료에 근거가 없으면 지우세요(교사 확인)."
         )
+    return len(mods)
 
 
 def render_polish_button(
@@ -4260,15 +4338,21 @@ def render_school_checks(chk: dict) -> None:
         st.caption(f"🧑‍🏫 {safe_md(w)}")
 
 
-def render_activity_check(sec, draft: str, club_type: str, inputs: dict | None = None) -> None:
-    """생성·편집된 초안 점검: 분량(글자·NEIS 바이트), 기재 금지(오류 리포트), 개조식 종결, AI 티."""
+def render_activity_check(
+    sec, draft: str, club_type: str, inputs: dict | None = None, *, ai_tell: bool = True
+) -> int:
+    """생성·편집된 초안 점검: 분량(글자·NEIS 바이트), 기재 금지(오류 리포트), 개조식 종결, AI 티.
+
+    돌려주는 값 = 고칠 곳 수(금지 표현·본교 위반·표기·종결·한도 초과·근거 없는 수식어 — 신호등용).
+    ai_tell=False면 AI 티 점검 펼침은 그리지 않는다(호출한 곳이 '더 고치기'에 따로 둔다).
+    """
     words = list(custom_words) + [w for w, _ in mask_map]
     chk_inputs = {**(inputs or {}), "club_type": club_type}
     try:
         chk = check_activity_draft(sec.key, draft, chk_inputs, words, guide_active=_guide_on_now())
     except ActivityNotAllowed as e:
         st.error(f"🚫 {e}")
-        return
+        return 1
     render_school_checks(chk)
     by_bytes = sidebar_uses_bytes()
     c1, c2, c3 = st.columns(3)
@@ -4296,10 +4380,24 @@ def render_activity_check(sec, draft: str, club_type: str, inputs: dict | None =
         )
     render_issue_report(draft, chk["findings"], [], None, set(), f"act_sec_{sec.key}")
     pfx_in = f"act_sec_in_{sec.key}_"
-    render_ungrounded_modifiers(
+    n_mods = render_ungrounded_modifiers(
         draft, [v for k, v in st.session_state.items() if str(k).startswith(pfx_in)]
     )
+    n_fix = (
+        len(chk["findings"])
+        + len(chk.get("school") or [])
+        + len(chk.get("format") or [])
+        + len(chk["style_endings"])
+        + int(bool(over))
+        + n_mods
+    )
+    if ai_tell:
+        render_activity_ai_tell(sec, draft, inputs)
+    return n_fix
 
+
+def render_activity_ai_tell(sec, draft: str, inputs: dict | None = None) -> None:
+    """창체·행특 초안의 AI 티 점검(참고) 펼침 — 이 컴퓨터에서 계산만 한다."""
     # 입력 칸 라벨별 원문(입력 복붙 점검)과 합친 원문(진로 맺음·근거 없는 수식어 판단).
     fields = getattr(sec, "inputs", ()) or ()
     act_sources = {
@@ -4365,8 +4463,7 @@ def render_activity_draft(sec_key: str) -> None:
     render_step(1, f"{sec.name} 작성 정보 입력")
     st.caption(
         f"✏️ 작성 영역: **{sec.name}** · 입력 주체: {sec.writer} · NEIS 한도 "
-        f"{sec.limit_chars}자({sec.limit_bytes:,}B, {sec.limit_source}). "
-        "희망 진로/학과는 사이드바에서 입력합니다(참고용)."
+        f"{sec.limit_chars}자({sec.limit_bytes:,}B, {sec.limit_source})."
     )
     render_forbidden_panel(sec.key)
     with st.expander("📘 이 영역의 작성 원칙", expanded=False):
@@ -4408,6 +4505,8 @@ def render_activity_draft(sec_key: str) -> None:
             max_chars=MAX_TEXT_CHARS,
         ))
     missing = [f.label for f in fields if f.required and not (inputs.get(f.key) or "").strip()]
+    # 희망 진로/학과(선택, 참고용) — 입력란 바로 아래. 전역 major를 이 실행 값으로 맞춘다.
+    render_major_input()
 
     style_examples = default_style_examples(sec.key)
     if style_examples:
@@ -4479,7 +4578,10 @@ def render_activity_draft(sec_key: str) -> None:
         return
     meta = st.session_state.get(meta_key) or {}
     st.divider()
+    # 순서(클릭 줄이기): 신호등 한 줄 → 초안 본문 → 고칠 곳 목록 → 확인 체크 → 📋 NEIS용 복사/다운로드
+    # → 🛠️ 더 고치기(피드백 재작성·어미 다듬기·AI 티 점검, 접힘). 신호등 수치는 기존 점검 결과의 합.
     render_step(2, f"생성된 {sec.name} 초안")
+    _signal_box = st.container()  # 점검을 계산한 뒤 결과 맨 위에 채운다
     render_guide_applied()
     st.info("🧑‍🏫 " + (meta.get("notice") or ACTIVITY_AI_NOTICE))
     if meta.get("repaired"):
@@ -4508,15 +4610,20 @@ def render_activity_draft(sec_key: str) -> None:
     render_undo_button(text_key, f"{sec.name} 초안", f"act_sec_undo_{sec.key}")
 
     ctx_raw = meta.get("inputs") or {}
-    render_activity_check(sec, draft, meta.get("club_type", club_type), ctx_raw)
-
     lim = _act_limit(sec, meta.get("club_type", club_type))[0] or sec.limit_chars
     ctx_vals = [str(v) for k, v in ctx_raw.items() if k != "club_type" and str(v or "").strip()]
     # 다듬기·분량 조절·피드백 재생성도 항목 모드(행특 등)의 본교 지침을 그대로 쓴다.
     sec_mode = schoolguide.mode_for_section(sec.key)
-    render_polish_button(
-        text_key, lim, f"act_sec_{sec.key}", extra_texts=ctx_vals, guide_mode=sec_mode
+
+    # ── 고칠 곳 목록 (분량·본교 지침·표기·종결·기재 금지·근거 없는 수식어 — API 호출 없음) ──
+    render_sub(FIX_LIST_TITLE)
+    n_fix = render_activity_check(
+        sec, draft, meta.get("club_type", club_type), ctx_raw, ai_tell=False
     )
+    if not n_fix:
+        st.caption("자동 점검에서 고칠 곳을 찾지 못했습니다. 사실 여부·표현은 교사가 확인해 주세요.")
+    with _signal_box:
+        render_result_signal(n_fix)
 
     # 생성 입력도 탐지에 넣는다: 입력의 이름표('이름: OOO')로 잡힌 이름이 초안에 1번만 남아도 가린다.
     adj_map, adj_auto = masked_ctx([draft, major] + ctx_vals)
@@ -4526,79 +4633,88 @@ def render_activity_draft(sec_key: str) -> None:
         source="\n".join(ctx_vals),
     )
 
-    # NEIS 입력 전 마지막 확인은 다운로드 버튼 바로 위에 둔다.
+    # NEIS 입력 전 마지막 확인은 주 버튼 바로 위에 둔다.
     render_final_checklist(f"act_sec_{sec.key}")
-    render_export_notice()
-    st.download_button(
-        "📥 초안 TXT 다운로드",
-        data=normalize_spaces(strip_invisible(draft)).encode("utf-8"),
-        file_name=f"{sec.name}_초안.txt",
-        mime="text/plain",
-        key=f"act_sec_dl_{sec.key}",
-    )
+    # 주 버튼: 다운로드도 NEIS 정리본 기준(세특과 같은 neis_paste_report).
+    render_neis_export(draft, f"act_sec_{sec.key}", f"{sec.name}_초안_NEIS.txt")
 
-    render_step(3, "피드백 반영 다시 생성")
-    feedback = normalize_input(st.text_area(
-        "초안에서 고치고 싶은 점을 적어주세요.",
-        height=90,
-        placeholder=(
-            "예) 역할 변화가 드러나게 / 행사명 나열을 줄이고 관찰 장면 중심으로\n"
-            "※ 분량은 위 📏 분량에서 조절하세요"
-        ),
-        key=f"act_sec_feedback_{sec.key}",
-        max_chars=MAX_TEXT_CHARS,
-    ))
-    refine_texts =[draft, feedback, major] + ctx_vals
-    rmap, _ = masked_ctx(refine_texts)
-    rok = render_risk_gate(refine_texts, f"act_sec_risk_ack_refine_{sec.key}", rmap)
-    if st.button(
-        "🔁 피드백 반영하여 다시 쓰기",
-        key=f"act_sec_refine_{sec.key}",
-        width="stretch",
-        disabled=not rok,
-    ):
-        if not api_key.strip():
-            st.warning(f"⚠️ {AI_OFF_MESSAGE}")
-        elif not feedback.strip():
-            st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
-        else:
-            labels = {f.key: f.label for f in sec.inputs}
-            joined = "\n".join(
-                f"[{labels.get(k, k)}] {v}"
-                for k, v in ctx_raw.items()
-                if k != "club_type" and str(v or "").strip()
-            )
-            rules = "; ".join(forbidden_hints(sec.key))
-            fb = (
-                f"{feedback.strip()}\n\n(반드시 지킬 것: 명사형 종결(~함·~임), "
-                f"{lim}자 이내, 다음 기재 금지 사항은 쓰지 않음 — {rules})"
-            )
-            try:
-                with st.spinner(f"피드백 반영 재생성 중… ({AI_MODEL})"):
-                    refined = refine_draft_with_gemini(
-                        apply_mask(draft, rmap),
-                        apply_mask(fb, rmap),
-                        int(lim * 0.9),
-                        api_key,
-                        context={
-                            "category": sec.category,
-                            "observations": apply_mask(joined, rmap),
-                            "inputs": {"club_type": ctx_raw.get("club_type") or ""},
-                        },
-                        section=sec.key,
-                    )
-                note_ai_ok()
-                push_undo(text_key, draft)
-                st.session_state[text_key] = remove_mask(refined, rmap)
-                record_history(f"{sec.name} 초안(피드백 반영)", st.session_state[text_key])
-                st.rerun()
-            except Exception as e:
-                st.error(ai_fail_text(e))
-    render_action_status(api_key, gate_ok=rok)
-    st.info(
-        "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드(생기부 항목 연동)에 붙여넣으면 "
-        "AI 문맥 검사까지 한 번 더 확인할 수 있습니다."
-    )
+    # ── 🛠️ 더 고치기: 보조 AI 기능을 한곳에(기능·전송 게이트는 그대로) ──
+    with st.expander(MORE_FIX_LABEL, expanded=False):
+        st.caption(
+            "보통은 열지 않아도 됩니다. 아래 버튼은 누를 때마다 AI를 한 번 부릅니다"
+            "(AI 티 점검은 이 컴퓨터에서 계산만 합니다)."
+        )
+        render_sub("피드백 반영 다시 쓰기")
+        feedback = normalize_input(st.text_area(
+            "초안에서 고치고 싶은 점을 적어주세요.",
+            height=90,
+            placeholder=(
+                "예) 역할 변화가 드러나게 / 행사명 나열을 줄이고 관찰 장면 중심으로\n"
+                "※ 분량은 위 📏 분량에서 조절하세요"
+            ),
+            key=f"act_sec_feedback_{sec.key}",
+            max_chars=MAX_TEXT_CHARS,
+        ))
+        refine_texts = [draft, feedback, major] + ctx_vals
+        rmap, _ = masked_ctx(refine_texts)
+        rok = render_risk_gate(refine_texts, f"act_sec_risk_ack_refine_{sec.key}", rmap)
+        if st.button(
+            "🔁 피드백 반영하여 다시 쓰기",
+            key=f"act_sec_refine_{sec.key}",
+            width="stretch",
+            disabled=not rok,
+        ):
+            if not api_key.strip():
+                st.warning(f"⚠️ {AI_OFF_MESSAGE}")
+            elif not feedback.strip():
+                st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
+            else:
+                labels = {f.key: f.label for f in sec.inputs}
+                joined = "\n".join(
+                    f"[{labels.get(k, k)}] {v}"
+                    for k, v in ctx_raw.items()
+                    if k != "club_type" and str(v or "").strip()
+                )
+                rules = "; ".join(forbidden_hints(sec.key))
+                fb = (
+                    f"{feedback.strip()}\n\n(반드시 지킬 것: 명사형 종결(~함·~임), "
+                    f"{lim}자 이내, 다음 기재 금지 사항은 쓰지 않음 — {rules})"
+                )
+                try:
+                    with st.spinner(f"피드백 반영 재생성 중… ({AI_MODEL})"):
+                        refined = refine_draft_with_gemini(
+                            apply_mask(draft, rmap),
+                            apply_mask(fb, rmap),
+                            int(lim * 0.9),
+                            api_key,
+                            context={
+                                "category": sec.category,
+                                "observations": apply_mask(joined, rmap),
+                                "inputs": {"club_type": ctx_raw.get("club_type") or ""},
+                            },
+                            section=sec.key,
+                        )
+                    note_ai_ok()
+                    push_undo(text_key, draft)
+                    st.session_state[text_key] = remove_mask(refined, rmap)
+                    record_history(f"{sec.name} 초안(피드백 반영)", st.session_state[text_key])
+                    st.rerun()
+                except Exception as e:
+                    st.error(ai_fail_text(e))
+        render_action_status(api_key, gate_ok=rok)
+
+        # 수동 어미 다듬기: 자동 다듬기는 생성 직후 1회(토글 켜짐)만 돌아 교사 수정·재작성 뒤엔
+        # 돌지 않으므로 중복이 아니다 — 지우지 않고 이곳으로 모은다.
+        st.divider()
+        render_sub("어미 다듬기")
+        render_polish_button(
+            text_key, lim, f"act_sec_{sec.key}", extra_texts=ctx_vals, guide_mode=sec_mode
+        )
+        render_activity_ai_tell(sec, draft, ctx_raw)
+        st.info(
+            "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드(생기부 항목 연동)에 붙여넣으면 "
+            "AI 문맥 검사까지 한 번 더 확인할 수 있습니다."
+        )
 
 
 # ── 첫 사용 빈 상태 안내 · 예시 문장 ──
@@ -5037,25 +5153,55 @@ def _queue_memo_refine(lines: list[str]) -> None:
     st.session_state[MEMO_REFINE_PENDING_KEY] = True
 
 
-def render_neis_paste_box(text: str, key: str) -> None:
-    """NEIS 붙여넣기용 정리본(보이지 않는 문자·특수 공백·마크다운 흔적 제거) + 전후 바이트·제거 문자."""
+def render_result_signal(n_fix: int) -> None:
+    """초안 결과 맨 위 신호등 한 줄. n_fix = 기존 자동 점검에서 나온 고칠 곳 수의 합.
+
+    통과여도 '안전'하다고 단정하지 않는다(교사 확인 안내 — FAQ 규칙).
+    """
+    if n_fix > 0:
+        st.warning(f"⚠️ {FIX_LIST_TITLE} {n_fix}곳 (아래 표시)")
+    else:
+        st.success(SIGNAL_OK_TEXT)
+
+
+def over_neis_limit(text: str, limit: int) -> bool:
+    """분량 초과 여부(render_length_metrics와 같은 기준: 화면의 분량 기준·항목 제한)."""
+    if not limit or limit <= 0:
+        return False
+    if sidebar_uses_bytes():
+        return neis_bytes(text) > limit * 3
+    return len(text) > limit
+
+
+def render_neis_export(text: str, key: str, file_name: str) -> None:
+    """주 버튼: NEIS 붙여넣기용 정리본(보이지 않는 문자·특수 공백·마크다운 흔적 제거)을 복사·내려받기.
+
+    다운로드도 원문이 아니라 같은 정리본을 쓴다(neis_paste_report). 이 뒤에는 '더 고치기'만 온다.
+    """
     rep = memo("neis_paste", text, lambda: neis_paste_report(text))
-    with st.expander("📋 NEIS 붙여넣기용 정리본", expanded=False):
-        synced_text_area(
-            st, "붙여넣기용 정리본", f"neis_paste_{key}", rep["clean"], height=160
+    render_sub(NEIS_EXPORT_TITLE)
+    render_export_notice()
+    st.caption("아래 칸 오른쪽 위 복사 아이콘을 누르면 정리된 글이 복사됩니다. 그대로 NEIS에 붙여 넣으세요.")
+    st.code(rep["clean"], language=None, wrap_lines=True)
+    st.download_button(
+        NEIS_DOWNLOAD_LABEL,
+        data=rep["clean"].encode("utf-8"),
+        file_name=file_name,
+        mime="text/plain",
+        key=f"dl_neis_{key}",
+        type="primary",
+        width="stretch",
+    )
+    removed = rep.get("removed") or {}
+    note = (
+        f"NEIS 바이트 {rep['bytes_before']:,}B → {rep['bytes_after']:,}B · "
+        f"글자 수 {rep['chars_before']:,}자 → {rep['chars_after']:,}자"
+    )
+    if removed:
+        note += " · 정리한 문자: " + ", ".join(
+            f"{safe_md(label)} ×{n}" for label, n in removed.items()
         )
-        st.caption(
-            f"NEIS 바이트 {rep['bytes_before']:,}B → {rep['bytes_after']:,}B · "
-            f"글자 수 {rep['chars_before']:,}자 → {rep['chars_after']:,}자"
-        )
-        removed = rep.get("removed") or {}
-        if removed:
-            st.caption(
-                "정리한 문자: "
-                + ", ".join(f"{safe_md(label)} ×{n}" for label, n in removed.items())
-            )
-        else:
-            st.caption("정리할 특수 문자가 없습니다.")
+    st.caption(note)
 
 
 def _draft_bundle_entries(ok_items: list[dict], custom_words_: list) -> list[tuple[str, str]]:
@@ -5261,6 +5407,8 @@ with st.container(key="lp_seg_mode"):
     )
 
 render_batch_abort_note()
+if mode != MODE_GUIDE:
+    render_new_student_button()
 
 # 첫 방문 안내 배너 (세션당 1회, 안내 모드에서는 표시하지 않음)
 if not st.session_state.get("seen_guide_hint") and mode != MODE_GUIDE:
@@ -5302,6 +5450,9 @@ if mode == MODE_REVIEW:
                 on_click=_fill_review_example,
                 help="실제 학생 자료가 아닌 합성 예시 문장을 붙여넣기 칸에 넣습니다.",
             )
+
+    # 희망 진로/학과(선택): 대체 표현 추천에 쓴다. 사이드바에서 본문 입력란 근처로 옮겼다.
+    render_major_input()
 
     with st.container(key="lp_seg_input"):
         input_method = st.radio(
@@ -6206,7 +6357,6 @@ elif mode == MODE_GUIDE:
 else:
     render_step(1, "초안 작성 정보 입력")
     st.caption(
-        "희망 진로/학과는 사이드바에서 입력합니다. "
         "자기평가서 파일을 **여러 개 올리면 학생별로 일괄 생성**되고, "
         "없으면 수행평가 내용을 기반으로 1건을 작성합니다."
     )
@@ -6227,6 +6377,8 @@ else:
             key="draft_subject",
             max_chars=200,
         )
+    # 희망 진로/학과(선택) — 과목명 바로 아래(사이드바에서 옮김). 전역 major를 이 실행 값으로 맞춘다.
+    render_major_input()
 
     def insert_activity_summary() -> None:
         """요약을 '수행평가 활동 내용' 입력란에 넣는다 (기존 내용이 있으면 아래에 덧붙임).
@@ -6379,23 +6531,6 @@ else:
         max_chars=MAX_TEXT_CHARS,
     ))
 
-    with st.expander(
-        "📚 학년 연속성 — 작년 세특 참고 (선택)",
-        expanded=bool((st.session_state.get("prev_year_text") or "").strip()),
-    ):
-        st.caption(
-            "작년(이전 학년) 세특을 붙여 넣으면 같은 표현을 되풀이하지 않고, 올해 자료에 근거가 있을 때만 "
-            "심화·확장된 점이 드러나게 씁니다. 작년 내용은 올해 사실로 옮기지 않으며(참고 전용), 전송 전 "
-            "다른 입력과 똑같이 마스킹됩니다. 단일 초안에 적용되고, 엑셀 일괄 생성은 '작년 세특 열'을 고르세요."
-        )
-        prev_year_text = normalize_input(st.text_area(
-            "작년 세특 (선택)",
-            height=110,
-            key="prev_year_text",
-            max_chars=MAX_TEXT_CHARS,
-            placeholder="작년 같은 과목(또는 같은 영역) 세특을 붙여 넣으세요. 앞 3,000자까지 참고합니다.",
-        ))
-
     with st.container(key="lp_seg_eval_input"):
         eval_method = st.radio(
             "자기평가서 입력 방식",
@@ -6449,29 +6584,6 @@ else:
             "학생 전체 초안이 한 번에 생성됩니다. '교사 관찰 메모' 열(선택)에 적은 "
             "학생별 메모도 초안에 반영됩니다."
         )
-
-    style_files = st.file_uploader(
-        "예시 세특 업로드 (선택, 문체 참고용 — 잘 쓴 세특 1~2개)",
-        type=["txt", "docx", "hwp", "hwpx"],
-        accept_multiple_files=True,
-        key="style_files",
-        help="업로드한 예시는 문체·어미·구성 방식만 참고하며 내용·사실·활동은 사용되지 않습니다. "
-        "개인정보가 없는 자료를 쓰거나 이름·학교 등을 마스킹하는 것을 권장합니다.",
-    )
-    remember_uploads("style_files", style_files)
-
-    # 문체 참고 예시 읽기 (앞 2개, 각 1500자 이내 — 세션 캐시로 rerun마다 다시 해석하지 않음)
-    style_examples: list[str] = []
-    for f in (style_files or [])[:2]:
-        try:
-            txt = read_uploaded_cached(f)
-        except Exception as e:
-            st.warning(f"⚠️ 예시 세특 '{f.name}'에서 텍스트를 추출하지 못해 건너뜁니다: {safe_error(e)}")
-            continue
-        if txt.strip():
-            style_examples.append(txt.strip()[:1500])
-    if style_examples:
-        st.caption(f"🖋️ 문체 참고 예시 {len(style_examples)}개 적용 — 내용은 사용되지 않습니다.")
 
     # 엑셀 자기평가서(일괄) 모드 상태
     is_eval_table = False
@@ -6596,26 +6708,78 @@ else:
     if single_eval_text.strip():
         render_mask_suggestions([single_eval_text], mask_words_raw, "mode2_eval")
 
-    # 학교 프리셋에 목표 분량이 있으면 그것을, 없으면 항목 제한을 기본값으로 쓴다.
-    default_len = current_preset().get("target_len") or (neis_limit if neis_limit else 500)
-    target_len = st.slider(
-        "최대 분량(상한, 공백 포함 글자 수) — 입력이 적으면 이보다 짧게 나옵니다",
-        min_value=200,
-        max_value=1500,
-        value=min(max(default_len, 200), 1500),
-        step=50,
-        help="위 '작성 영역'의 NEIS 글자 수 제한이 기본값으로 반영됩니다. "
-        "이 값은 '생성할 때' 목표(글자 수)이며, 분량 초과 판정·분량 맞추기 상한은 항목 제한·위 '분량 기준'을 따릅니다.",
-    )
-    if neis_limit and target_len > neis_limit:
-        st.caption(
-            f"⚠️ 목표 {target_len:,}자가 항목 제한 {neis_limit:,}자보다 큽니다 — 생성 후 분량 초과로 표시될 수 있습니다."
+    # ── 세부 설정(접힘): 목표 분량 · 2버전 비교 · 예시 세특 · 작년 세특 ──
+    # 고령 교사 화면 단순화: 보통은 바꾸지 않는 설정만 접는다. 펼치지 않아도 위젯은 매 실행 그려져
+    # 기본값·동작이 전과 같다. 작년 세특이 들어 있으면(불러오기 등) 펼쳐 보인다.
+    with st.expander(
+        DRAFT_SETTINGS_LABEL,
+        expanded=bool((st.session_state.get("prev_year_text") or "").strip()),
+    ):
+        # 학교 프리셋에 목표 분량이 있으면 그것을, 없으면 항목 제한을 기본값으로 쓴다.
+        default_len = current_preset().get("target_len") or (neis_limit if neis_limit else 500)
+        target_len = st.slider(
+            "최대 분량(상한, 공백 포함 글자 수) — 입력이 적으면 이보다 짧게 나옵니다",
+            min_value=200,
+            max_value=1500,
+            value=min(max(default_len, 200), 1500),
+            step=50,
+            help="위 '작성 영역'의 NEIS 글자 수 제한이 기본값으로 반영됩니다. "
+            "이 값은 '생성할 때' 목표(글자 수)이며, 분량 초과 판정·분량 맞추기 상한은 항목 제한·위 '분량 기준'을 따릅니다.",
+        )
+        if neis_limit and target_len > neis_limit:
+            st.caption(
+                f"⚠️ 목표 {target_len:,}자가 항목 제한 {neis_limit:,}자보다 큽니다 — 생성 후 분량 초과로 표시될 수 있습니다."
+            )
+
+        dual_draft = st.toggle(
+            "⚖️ 2버전 생성 후 비교 선택 (API 호출 2배)",
+            key="dual_draft",
         )
 
-    dual_draft = st.toggle(
-        "⚖️ 2버전 생성 후 비교 선택 (API 호출 2배)",
-        key="dual_draft",
-    )
+        style_files = st.file_uploader(
+            "예시 세특 업로드 (선택, 문체 참고용 — 잘 쓴 세특 1~2개)",
+            type=["txt", "docx", "hwp", "hwpx"],
+            accept_multiple_files=True,
+            key="style_files",
+            help="업로드한 예시는 문체·어미·구성 방식만 참고하며 내용·사실·활동은 사용되지 않습니다. "
+            "개인정보가 없는 자료를 쓰거나 이름·학교 등을 마스킹하는 것을 권장합니다.",
+        )
+        remember_uploads("style_files", style_files)
+
+        # 문체 참고 예시 읽기 (앞 2개, 각 1500자 이내 — 세션 캐시로 rerun마다 다시 해석하지 않음)
+        style_examples: list[str] = []
+        for f in (style_files or [])[:2]:
+            try:
+                txt = read_uploaded_cached(f)
+            except Exception as e:
+                st.warning(f"⚠️ 예시 세특 '{f.name}'에서 텍스트를 추출하지 못해 건너뜁니다: {safe_error(e)}")
+                continue
+            if txt.strip():
+                style_examples.append(txt.strip()[:1500])
+
+        render_sub("📚 학년 연속성 — 작년 세특 참고 (선택)")
+        st.caption(
+            "작년(이전 학년) 세특을 붙여 넣으면 같은 표현을 되풀이하지 않고, 올해 자료에 근거가 있을 때만 "
+            "심화·확장된 점이 드러나게 씁니다. 작년 내용은 올해 사실로 옮기지 않으며(참고 전용), 전송 전 "
+            "다른 입력과 똑같이 마스킹됩니다. 단일 초안에 적용되고, 엑셀 일괄 생성은 '작년 세특 열'을 고르세요."
+        )
+        prev_year_text = normalize_input(st.text_area(
+            "작년 세특 (선택)",
+            height=110,
+            key="prev_year_text",
+            max_chars=MAX_TEXT_CHARS,
+            placeholder="작년 같은 과목(또는 같은 영역) 세특을 붙여 넣으세요. 앞 3,000자까지 참고합니다.",
+        ))
+    # 접힌 설정이 기본값과 다르면 펼치지 않아도 보이게 한 줄로 알린다.
+    _set_notes = []
+    if dual_draft:
+        _set_notes.append("2버전 비교 켜짐")
+    if style_examples:
+        _set_notes.append(f"문체 참고 예시 {len(style_examples)}개 적용(내용은 쓰지 않음)")
+    if prev_year_text.strip():
+        _set_notes.append("작년 세특 참고")
+    if _set_notes:
+        st.caption("🖋️ 세부 설정: " + " · ".join(_set_notes))
 
     # 전송 전 공통 개인정보 게이트 — 실제 전송과 같은 텍스트·맵으로 점검한다.
     if len(eval_files) > 1 or is_eval_table:
@@ -6708,7 +6872,7 @@ else:
             st.error("❌ 엑셀 자기평가서는 단독으로 업로드해 주세요. 엑셀만 남기고 다시 실행해 주세요.")
             stop_run()
         if not major.strip() and len(eval_files) <= 1 and not is_eval_table:
-            st.warning("⚠️ 사이드바에 학생의 희망 진로/학과를 입력해 주세요. (자기평가서에 장래희망이 있다면 그대로 진행됩니다)")
+            st.warning("⚠️ 위 '희망 진로/학과' 칸이 비어 있습니다. (자기평가서에 장래희망이 있다면 그대로 진행됩니다)")
         if (
             not performance_text.strip()
             and not eval_files
@@ -6998,11 +7162,15 @@ else:
                 st.rerun()
 
     # ── 단일 초안 결과 ──
+    # 순서(클릭 줄이기): 신호등 한 줄 → 초안 본문 → 고칠 곳 목록 → 확인 체크 → 📋 NEIS용 복사/다운로드
+    # → 🛠️ 더 고치기(보조 AI 기능 모음, 접힘). 신호등 수치는 아래 기존 점검 결과를 그대로 더한다.
     draft = st.session_state.get("draft_text", "")
     if draft:
         st.divider()
         draft_step = 3 if variants else 2  # 버전 비교가 위에 있으면 번호를 이어 간다
         render_step(draft_step, "생성된 세특 초안")
+        # 신호등은 점검을 모두 계산한 뒤 이 자리(결과 맨 위)에 채운다.
+        _signal_box = st.container()
         render_guide_applied()
         st.caption(f"🧑‍🏫 {AI_DRAFT_NOTICE}")
         _exp = st.session_state.get(DRAFT_EXPAND_NOTE_KEY) or {}
@@ -7012,21 +7180,8 @@ else:
         # key 있는 편집칸: 교사가 고친 내용이 분량·점검·다운로드·재생성에 반영된다.
         draft = editable_text("draft_text", "draft_edit", DRAFT_EDIT_LABEL, 280)
         render_polish_note(st.session_state.get("draft_polish_note", ""))
-        render_ungrounded_modifiers(
-            draft, list((st.session_state.get("draft_context") or {}).values())
-        )
         render_undo_button("draft_text", "초안", "undo_draft")
         render_length_metrics(draft, neis_limit)
-        render_school_checks(
-            check_seteuk(
-                draft,
-                subject=subject,
-                limit_chars=neis_limit or 500,
-                source="\n".join([performance_text or "", observations_text or ""]),
-                custom_words=custom_words,
-                guide_active=_guide_on_now(),
-            )
-        )
         # 이 초안에 대한 확장 마스킹 맵 (분량 조절·품질·오탈자가 공유)
         # 생성 맵을 기준으로 삼아, 생성 때 탐지된 이름이 초안에 1번만 남아도 계속 가린다.
         draft_map, draft_auto = masked_ctx([draft, subject, major], base=draft_base_map())
@@ -7043,39 +7198,37 @@ else:
                 t for t in (performance_text, single_eval_text, observations_text) if t
             ),
         )
-        render_style_warnings(draft, chart=True)
-        # AI 티 점검: 지금 입력칸의 원문(수행평가·자기평가서·관찰 메모)과 진로로 입력 복붙·진로 맺음·
-        # 근거 없는 수식어까지 본다. 로컬 계산만(전송 없음)이라 마스킹 전 원문을 써도 된다.
-        render_ai_tell_panel(
+
+        # ── 고칠 곳 목록 (API 호출 없음 — 기존 점검 결과를 한곳에) ──
+        render_sub(FIX_LIST_TITLE)
+        _n_mods = render_ungrounded_modifiers(
+            draft, list((st.session_state.get("draft_context") or {}).values())
+        )
+        _chk = check_seteuk(
             draft,
-            draft_category,
-            source="\n".join(
-                t for t in (performance_text, single_eval_text, observations_text) if t
-            ),
-            sources={
-                "수행평가 활동 내용": performance_text or "",
-                "학생 자기평가서": single_eval_text or "",
-                "교사 관찰 메모": observations_text or "",
-            },
-            major=major,
+            subject=subject,
+            limit_chars=neis_limit or 500,
+            source="\n".join([performance_text or "", observations_text or ""]),
+            custom_words=custom_words,
+            guide_active=_guide_on_now(),
         )
-        render_polish_button(
-            "draft_text",
-            neis_limit or None,
-            "draft_manual",
-            clear_keys=("quality_draft", "proofread_draft"),
-            base=draft_base_map(),
-        )
+        render_school_checks(_chk)
+        if _chk["style_endings"]:
+            _ex = ", ".join(f"「{safe_md(i['word'])}」" for i in _chk["style_endings"][:5])
+            st.warning(
+                f"✍️ 개조식 종결 점검: 명사형(~함·~임)이 아닌 종결 {len(_chk['style_endings'])}곳 — {_ex}"
+            )
 
         draft_findings = rule_recheck_cached(draft, custom_words)
         if draft_findings:
             st.warning(
                 "⚠️ 초안에서 규칙 기반 금지 패턴이 검출되었습니다: "
                 + ", ".join(f"「{safe_md(f['word'])}」" for f in draft_findings)
+                + f" — 문장 대안은 아래 '{MORE_FIX_LABEL}'에서 받을 수 있습니다."
             )
-            render_sentence_alternatives(draft, draft_findings, "draft", base=draft_base_map())
 
         # ── 학년 연속성: 작년 세특과 거의 같은 문장 (API 호출 없음) ──
+        _rep: list = []
         if prev_year_text.strip():
             _rep = memo(
                 "prev_repeat", (prev_year_text, draft),
@@ -7093,17 +7246,6 @@ else:
             else:
                 st.caption("📚 작년 세특과 거의 같은 문장은 없습니다.")
 
-        # NEIS 입력 전 마지막 확인은 다운로드 버튼 바로 위에 둔다.
-        render_final_checklist("draft")
-        render_export_notice()
-        st.download_button(
-            "📥 초안 TXT 다운로드",
-            data=draft.encode("utf-8"),
-            file_name="세특_초안.txt",
-            mime="text/plain",
-        )
-        render_neis_paste_box(draft, "draft")
-
         # ── 관찰 메모 반영 확인 (API 호출 없음) ──
         memo_missing = uncovered_observations(observations_text, draft) if observations_text.strip() else []
         if memo_missing:
@@ -7117,95 +7259,155 @@ else:
                 help="빠진 메모를 아래 피드백 칸에 넣고 '피드백 반영하여 다시 쓰기'를 실행합니다"
                 "(전송 전 마스킹·위험 신호 확인 동일).",
             )
+        render_style_warnings(draft, chart=True)
 
-        # ── 피드백 반영 재생성 ──
-        render_step(draft_step + 1, "피드백 반영 재생성")
-        feedback = normalize_input(st.text_area(
-            "초안에서 고치고 싶은 점을 적어주세요.",
-            height=100,
-            placeholder=(
-                "예) 탐구 과정을 더 구체적으로 써줘 / 진로 연계를 줄이고 과목 역량 중심으로 / "
-                "마지막 문장을 후속 탐구 계획으로 마무리해줘\n"
-                "※ 분량은 위 📏 분량에서 조절하세요"
-            ),
-            key="draft_feedback",
-            max_chars=MAX_TEXT_CHARS,
-        ))
-        # 피드백 문장에도 학생 이름이 섞일 수 있어 함께 탐지한다.
-        # 재생성 맥락(draft_context)은 생성 당시 맵으로 이미 마스킹된 값이다 → 같은 맵을 기준으로
-        # 확장해야 (1) 생성 때 자동 탐지된 이름이 초안에 1번만 남아도 가려지고 (2) 맥락의 토큰이
-        # 응답에 인용돼도 같은 단어로 복원된다.
-        refine_map, _ = masked_ctx(
-            [draft, feedback, subject, major], base=draft_base_map()
+        # 신호등 n = 금지 표현 + 본교 위반 + 표기 + 종결 + 한도 초과 + 근거 없는 수식어 + 메모 누락 + 작년 반복
+        _n_fix = (
+            len(draft_findings)
+            + len(_chk.get("school") or [])
+            + len(_chk.get("format") or [])
+            + len(_chk["style_endings"])
+            + int(over_neis_limit(draft, neis_limit))
+            + _n_mods
+            + len(memo_missing)
+            + len(_rep)
         )
-        refine_ctx = st.session_state.get("draft_context") or {}
-        refine_ok = render_risk_gate(
-            [draft, feedback, subject, major]
-            + [v for v in refine_ctx.values() if isinstance(v, str)]
-            + [x for x in (refine_ctx.get("style_examples") or []) if isinstance(x, str)],
-            "risk_ack_refine",
-            refine_map,
-        )
-        # '이 메모를 넣어 다시 쓰기'는 피드백 칸을 채운 뒤 같은 재생성 경로(게이트 통과 시)를 탄다.
-        memo_go = bool(st.session_state.pop(MEMO_REFINE_PENDING_KEY, False))
-        if memo_go and not refine_ok:
-            st.warning("⚠️ 위 위험 신호를 확인한 뒤 '🔁 피드백 반영하여 다시 쓰기'를 눌러 주세요.")
-        if st.button(
-            "🔁 피드백 반영하여 다시 쓰기",
-            width="stretch",
-            disabled=not refine_ok,
-        ) or (memo_go and refine_ok):
-            if not feedback.strip():
-                st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
-            else:
-                with st.spinner(f"피드백 반영 재생성 중… ({AI_MODEL})"):
-                    try:
-                        refined = refine_draft_with_gemini(
-                            apply_mask(draft, refine_map),
-                            apply_mask(feedback, refine_map),
-                            target_len,
-                            api_key,
-                            context=st.session_state.get("draft_context"),
-                        )
-                        push_undo("draft_text", draft)
-                        st.session_state["draft_text"] = remove_mask(
-                            refined, refine_map
-                        )
-                        record_history(
-                            "초안(피드백 반영)", st.session_state["draft_text"]
-                        )
-                        st.session_state.pop("draft_polish_note", None)
-                        st.session_state.pop("draft_manual_polish_note", None)
-                        st.session_state.pop("quality_draft", None)
-                        st.session_state.pop("proofread_draft", None)
-                        st.rerun()
-                    except Exception as e:
-                        st.error(ai_fail_text(e))
-        render_action_status(api_key, gate_ok=refine_ok)
+        if not _n_fix:
+            st.caption("자동 점검에서 고칠 곳을 찾지 못했습니다. 사실 여부·표현은 교사가 확인해 주세요.")
+        with _signal_box:
+            render_result_signal(_n_fix)
 
-        st.divider()
-        render_quality_block(
-            apply_mask(draft, draft_map),
-            major,
-            api_key,
-            "quality_draft",
-            mask_map=draft_map,
-        )
+        # NEIS 입력 전 마지막 확인은 주 버튼 바로 위에 둔다.
+        render_final_checklist("draft")
+        # 주 버튼: 다운로드도 NEIS 정리본 기준(원문 아님).
+        render_neis_export(draft, "draft", "세특_초안_NEIS.txt")
 
-        st.divider()
-        render_proofread_block(
-            draft,
-            api_key,
-            draft_map,
-            "proofread_draft",
-            apply_to_key="draft_text",
-            clear_keys=("quality_draft",),
-        )
+        # ── 🛠️ 더 고치기: 흩어져 있던 보조 AI 기능을 한곳에(기능·전송 게이트는 그대로) ──
+        # '이 메모를 넣어 다시 쓰기'를 눌렀으면 결과·안내가 보이도록 펼쳐 둔다.
+        _memo_pending = bool(st.session_state.get(MEMO_REFINE_PENDING_KEY))
+        with st.expander(MORE_FIX_LABEL, expanded=_memo_pending):
+            st.caption(
+                "보통은 열지 않아도 됩니다. 아래 버튼은 누를 때마다 AI를 한 번 부릅니다"
+                "(AI 티 점검은 이 컴퓨터에서 계산만 합니다)."
+            )
+            if draft_findings:
+                render_sentence_alternatives(draft, draft_findings, "draft", base=draft_base_map())
 
-        st.info(
-            "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드에 붙여넣으면 "
-            "AI 문맥 검사까지 한 번 더 확인할 수 있습니다."
-        )
+            # ── 피드백 반영 재생성 ──
+            render_sub("피드백 반영 다시 쓰기")
+            feedback = normalize_input(st.text_area(
+                "초안에서 고치고 싶은 점을 적어주세요.",
+                height=100,
+                placeholder=(
+                    "예) 탐구 과정을 더 구체적으로 써줘 / 진로 연계를 줄이고 과목 역량 중심으로 / "
+                    "마지막 문장을 후속 탐구 계획으로 마무리해줘\n"
+                    "※ 분량은 위 📏 분량에서 조절하세요"
+                ),
+                key="draft_feedback",
+                max_chars=MAX_TEXT_CHARS,
+            ))
+            # 피드백 문장에도 학생 이름이 섞일 수 있어 함께 탐지한다.
+            # 재생성 맥락(draft_context)은 생성 당시 맵으로 이미 마스킹된 값이다 → 같은 맵을 기준으로
+            # 확장해야 (1) 생성 때 자동 탐지된 이름이 초안에 1번만 남아도 가려지고 (2) 맥락의 토큰이
+            # 응답에 인용돼도 같은 단어로 복원된다.
+            refine_map, _ = masked_ctx(
+                [draft, feedback, subject, major], base=draft_base_map()
+            )
+            refine_ctx = st.session_state.get("draft_context") or {}
+            refine_ok = render_risk_gate(
+                [draft, feedback, subject, major]
+                + [v for v in refine_ctx.values() if isinstance(v, str)]
+                + [x for x in (refine_ctx.get("style_examples") or []) if isinstance(x, str)],
+                "risk_ack_refine",
+                refine_map,
+            )
+            # '이 메모를 넣어 다시 쓰기'는 피드백 칸을 채운 뒤 같은 재생성 경로(게이트 통과 시)를 탄다.
+            memo_go = bool(st.session_state.pop(MEMO_REFINE_PENDING_KEY, False))
+            if memo_go and not refine_ok:
+                st.warning("⚠️ 위 위험 신호를 확인한 뒤 '🔁 피드백 반영하여 다시 쓰기'를 눌러 주세요.")
+            if st.button(
+                "🔁 피드백 반영하여 다시 쓰기",
+                width="stretch",
+                disabled=not refine_ok,
+            ) or (memo_go and refine_ok):
+                if not feedback.strip():
+                    st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
+                else:
+                    with st.spinner(f"피드백 반영 재생성 중… ({AI_MODEL})"):
+                        try:
+                            refined = refine_draft_with_gemini(
+                                apply_mask(draft, refine_map),
+                                apply_mask(feedback, refine_map),
+                                target_len,
+                                api_key,
+                                context=st.session_state.get("draft_context"),
+                            )
+                            push_undo("draft_text", draft)
+                            st.session_state["draft_text"] = remove_mask(
+                                refined, refine_map
+                            )
+                            record_history(
+                                "초안(피드백 반영)", st.session_state["draft_text"]
+                            )
+                            st.session_state.pop("draft_polish_note", None)
+                            st.session_state.pop("draft_manual_polish_note", None)
+                            st.session_state.pop("quality_draft", None)
+                            st.session_state.pop("proofread_draft", None)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(ai_fail_text(e))
+            render_action_status(api_key, gate_ok=refine_ok)
+
+            # 수동 어미 다듬기: 자동 다듬기는 토글이 꺼져 있거나 교사가 고친 뒤·피드백 재생성 뒤에는
+            # 돌지 않으므로(생성 직후 1회만) 중복이 아니다 — 지우지 않고 이곳으로 모은다.
+            st.divider()
+            render_sub("어미 다듬기")
+            render_polish_button(
+                "draft_text",
+                neis_limit or None,
+                "draft_manual",
+                clear_keys=("quality_draft", "proofread_draft"),
+                base=draft_base_map(),
+            )
+            # AI 티 점검: 지금 입력칸의 원문(수행평가·자기평가서·관찰 메모)과 진로로 입력 복붙·진로 맺음·
+            # 근거 없는 수식어까지 본다. 로컬 계산만(전송 없음)이라 마스킹 전 원문을 써도 된다.
+            render_ai_tell_panel(
+                draft,
+                draft_category,
+                source="\n".join(
+                    t for t in (performance_text, single_eval_text, observations_text) if t
+                ),
+                sources={
+                    "수행평가 활동 내용": performance_text or "",
+                    "학생 자기평가서": single_eval_text or "",
+                    "교사 관찰 메모": observations_text or "",
+                },
+                major=major,
+            )
+
+            st.divider()
+            render_quality_block(
+                apply_mask(draft, draft_map),
+                major,
+                api_key,
+                "quality_draft",
+                mask_map=draft_map,
+            )
+
+            st.divider()
+            render_proofread_block(
+                draft,
+                api_key,
+                draft_map,
+                "proofread_draft",
+                apply_to_key="draft_text",
+                clear_keys=("quality_draft",),
+            )
+
+            st.info(
+                "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드에 붙여넣으면 "
+                "AI 문맥 검사까지 한 번 더 확인할 수 있습니다."
+            )
 
     # ── 일괄 초안 결과 ──
     batch = st.session_state.get("batch_drafts")

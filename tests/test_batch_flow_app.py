@@ -347,7 +347,10 @@ def test_uncovered_memo_and_refine(make_app, monkeypatch):
     _run(at, go)
     assert not at.exception
     assert "반영되지 않은 관찰 메모 1개" in _md(at)
-    assert at.text_area(key="neis_paste_draft").value
+    # 의도 변경(클릭 줄이기 1단계): NEIS 정리본은 접힌 편집칸 대신 복사 아이콘이 있는 코드 칸 +
+    # 주 버튼 '📥 NEIS용 파일 내려받기'(정리본 기준)로 바로 보인다.
+    assert any("몬티홀" in str(c.value) for c in at.code)
+    assert any("NEIS용 파일 내려받기" in str(b.proto.label) for b in at.get("download_button"))
     _run(at, lambda a: _btn(a, "이 메모를 넣어 다시 쓰기").click().run())
     assert not at.exception
     assert len(fb) == 1 and "출처" in fb[0]
