@@ -171,7 +171,7 @@ from core.workfile import (
     preset_mask_words,
     snapshot_summary,
 )
-from core.textclean import normalize_spaces, strip_invisible
+from core.textclean import normalize_input, normalize_spaces, strip_invisible
 from core.gemini import (
     ACTIVITY_AI_NOTICE,
     AI_DRAFT_NOTICE,
@@ -1164,12 +1164,12 @@ def render_image_input(
                 st.caption(f"📄 {name} (PDF — 미리보기 없음)")
     with col_txt:
         st.markdown("**읽어 낸 글 (이미지와 비교해 직접 고칠 수 있습니다)**")
-        transcript = st.text_area(
+        transcript = normalize_input(st.text_area(
             "읽어 낸 글",
             key=k("image_transcript"),
             height=420,
             label_visibility="collapsed",
-        )
+        ))
 
     n_unsure = count_uncertain(transcript)
     if n_unsure:
@@ -3060,14 +3060,14 @@ with st.sidebar:
                 ),
             ]
         )
-    mask_words_raw = st.text_area(
+    mask_words_raw = normalize_input(st.text_area(
         "가릴 단어 (이름·학번·별칭 등, 선택)",
         height=68,
         placeholder="쉼표 또는 줄바꿈으로 구분\n예) 홍길동, 20301, 길동이",
         help="등록한 단어는 AI로 보내기 전 《비공개n》으로 바뀌고, 결과에서 원래 단어로 되돌아옵니다. "
         "철자가 같은 표현만 가려지므로 애칭·별칭은 따로 등록하세요.",
         key="mask_words_raw",
-    )
+    ))
     auto_mask = st.toggle(
         "🛡️ 자동 마스킹 (권장)",
         value=True,
@@ -3195,14 +3195,14 @@ with st.sidebar:
             "통과하지 못하면 원래 초안을 그대로 둡니다. " + POLISH_POLICY_NOTE,
         )
 
-        custom_words_raw = st.text_area(
+        custom_words_raw = normalize_input(st.text_area(
             "사용자 정의 금칙어 (선택)",
             height=90,
             placeholder="쉼표 또는 줄바꿈으로 구분\n예) 한빛고, ○○학원, △△대학교",
             help="학교명 등 반드시 걸러야 할 단어를 등록하면 기본 검사에 추가됩니다. "
             "우리 학교 이름·별칭·축제명을 등록하세요(기재요령 p.18-19 블라인드).",
             key="custom_words_raw",
-        )
+        ))
         # 학교 프리셋(학교 이름·학교 금칙어)도 기본 검사 금칙어에 더한다.
         custom_words = merge_mask_words(
             parse_custom_words(custom_words_raw), preset_banned_words(current_preset())
@@ -4116,7 +4116,7 @@ def render_activity_draft(sec_key: str) -> None:
 
     inputs: dict[str, str] = {"club_type": club_type} if sec.key == "club" else {}
     for f in fields:
-        inputs[f.key] = st.text_area(
+        inputs[f.key] = normalize_input(st.text_area(
             f"{f.label}{' (필수)' if f.required else ' (선택)'}",
             key=pfx + f.key,
             help=f.help or None,
@@ -4124,7 +4124,7 @@ def render_activity_draft(sec_key: str) -> None:
             height=130 if f.required else 80,
             disabled=bool(not_allowed),
             max_chars=MAX_TEXT_CHARS,
-        )
+        ))
     missing = [f.label for f in fields if f.required and not (inputs.get(f.key) or "").strip()]
 
     style_examples = default_style_examples(sec.key)
@@ -4255,13 +4255,13 @@ def render_activity_draft(sec_key: str) -> None:
     )
 
     render_step(3, "피드백 반영 다시 생성")
-    feedback = st.text_area(
+    feedback = normalize_input(st.text_area(
         "초안에서 고치고 싶은 점을 적어주세요.",
         height=90,
         placeholder="예) 역할 변화가 드러나게 / 행사명 나열을 줄이고 관찰 장면 중심으로",
         key=f"act_sec_feedback_{sec.key}",
         max_chars=MAX_TEXT_CHARS,
-    )
+    ))
     refine_texts =[draft, feedback, major] + ctx_vals
     rmap, _ = masked_ctx(refine_texts)
     rok = render_risk_gate(refine_texts, f"act_sec_risk_ack_refine_{sec.key}", rmap)
@@ -5125,13 +5125,13 @@ if mode == MODE_REVIEW:
     elif input_method == IMAGE_INPUT_METHOD:
         input_text = render_image_input(api_key)
     else:
-        input_text = st.text_area(
+        input_text = normalize_input(st.text_area(
             "생기부 내용을 붙여넣으세요.",
             height=250,
             placeholder="예) 의사인 아버지의 영향을 받아 TOEIC 900점을 취득하였으며 …",
             key="input_text",
             max_chars=MAX_TEXT_CHARS,
-        )
+        ))
 
     # 개인정보 마스킹 자동 제안 (단일 파일 미리보기 / 직접 붙여넣기)
     if input_text.strip():
@@ -6042,7 +6042,7 @@ else:
                 on_click=insert_activity_summary,
             )
 
-    performance_text = st.text_area(
+    performance_text = normalize_input(st.text_area(
         "수행평가 활동 내용 — 무엇을, 어떻게 진행했는지 적어주세요. (일괄 생성 시 모든 학생에게 공통 적용)",
         height=180,
         placeholder=(
@@ -6052,9 +6052,9 @@ else:
         ),
         key="performance_text",
         max_chars=MAX_TEXT_CHARS,
-    )
+    ))
 
-    observations_text = st.text_area(
+    observations_text = normalize_input(st.text_area(
         "교사 관찰 메모 (선택) — 학기 중 기록한 짧은 메모를 한 줄에 하나씩",
         height=120,
         placeholder=(
@@ -6069,7 +6069,7 @@ else:
         "'관찰 메모 열 (선택)'에서 고르면 학생별 메모가 반영됩니다.",
         key="observations_text",
         max_chars=MAX_TEXT_CHARS,
-    )
+    ))
 
     with st.expander(
         "📚 학년 연속성 — 작년 세특 참고 (선택)",
@@ -6080,13 +6080,13 @@ else:
             "심화·확장된 점이 드러나게 씁니다. 작년 내용은 올해 사실로 옮기지 않으며(참고 전용), 전송 전 "
             "다른 입력과 똑같이 마스킹됩니다. 단일 초안에 적용되고, 엑셀 일괄 생성은 '작년 세특 열'을 고르세요."
         )
-        prev_year_text = st.text_area(
+        prev_year_text = normalize_input(st.text_area(
             "작년 세특 (선택)",
             height=110,
             key="prev_year_text",
             max_chars=MAX_TEXT_CHARS,
             placeholder="작년 같은 과목(또는 같은 영역) 세특을 붙여 넣으세요. 앞 3,000자까지 참고합니다.",
-        )
+        ))
 
     with st.container(key="lp_seg_eval_input"):
         eval_method = st.radio(
@@ -6737,7 +6737,7 @@ else:
 
         # ── 피드백 반영 재생성 ──
         render_step(draft_step + 1, "피드백 반영 재생성")
-        feedback = st.text_area(
+        feedback = normalize_input(st.text_area(
             "초안에서 고치고 싶은 점을 적어주세요.",
             height=100,
             placeholder=(
@@ -6746,7 +6746,7 @@ else:
             ),
             key="draft_feedback",
             max_chars=MAX_TEXT_CHARS,
-        )
+        ))
         # 피드백 문장에도 학생 이름이 섞일 수 있어 함께 탐지한다.
         # 재생성 맥락(draft_context)은 생성 당시 맵으로 이미 마스킹된 값이다 → 같은 맵을 기준으로
         # 확장해야 (1) 생성 때 자동 탐지된 이름이 초안에 1번만 남아도 가려지고 (2) 맥락의 토큰이

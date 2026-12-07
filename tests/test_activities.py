@@ -22,7 +22,7 @@ from core.activities import (
     input_text_present,
     violation_lines,
 )
-from core.aitell import NATURAL_STYLE_RULES
+from core.aitell import HUMANIZE_RULES, NATURAL_STYLE_RULES
 from core.masking import build_mask_map
 from core.rules import RULE_PATTERNS
 
@@ -167,7 +167,8 @@ def test_system_prompt_embeds_forbidden_hints_guide_and_style_rules():
             assert h in sp
         for g in guide_lines(key):
             assert g in sp
-        assert NATURAL_STYLE_RULES in sp
+        # 2026-12 AI 티 2차: 활동 프롬프트는 HUMANIZE_RULES만(NATURAL과 중복·충돌 → 상투어 목록은 HUMANIZE #4에 병합)
+        assert HUMANIZE_RULES in sp and NATURAL_STYLE_RULES not in sp
         assert "개조식 명사형" in sp
         assert "지어내지 않는다" in sp
 

@@ -390,7 +390,7 @@ def _wrap_sections(sections: list[str]) -> str:
 # ──────────────────────────────────────────────
 ENDING_RULES = """[종결 어미 원칙 — 종결 어미에 관해서는 위 문장 원칙보다 이 원칙이 우선]
 1. 어미는 문장의 뜻에 맞춰 고른다.
-   - 학생이 한 행동·사실: ~조사함, ~제작함, ~발표함, ~정리함처럼 한 일을 드러내는 동사로 맺는다.
+   - 학생이 한 행동·사실: 입력 자료의 동사를 그대로 쓴다(조사함·만듦·물음·고침 등). 특정 낱말로 돌려 막지 않는다.
    - 관찰한 장면·변화를 주어로 ~드러남, ~보임을 쓸 수 있으나 두 어미를 합쳐 글 전체에서 1번 이하로 쓴다. 역량·능력·자질·면모·자세·소양을 주어로 한 평가 문장(~하는 역량이 드러남)은 쓰지 않는다.
    - 상태·성격: ~임으로 맺는다.
 2. 같은 종결 어미가 전체 문장 수의 40% 이상을 차지하지 않게 하고, 같은 어미로 끝나는 문장을 두 번 연달아 쓰지 않는다.
@@ -1098,8 +1098,8 @@ DRAFT_SYSTEM_PROMPT = """너는 교육부 '학교생활기록부 기재요령'�
 2. 문장은 개조식 명사형 어미로 끝맺는다. 어미는 아래 [종결 어미 원칙]에 따라 고른다.
 3. 동기 → 과정 → 결과 순서로 쓰되, 입력 자료에 실제로 있는 단계만 쓴다.
    자료에 없는 단계(특히 후속 활동, 느낀 점·배운 점)는 건너뛰고, 그 자리를 만들어 채우지 않는다.
-4. 학생의 희망 진로와 자연스럽게 연결하되, 특정 대학·기관명은 쓰지 않는다.
-   과도하게 진로와 엮지 않는다. 과목 역량은 역량이라는 낱말로 이름 붙이지 말고 학생이 고른 방법·판단·고친 점으로 보이게 쓴다.
+4. 진로 연결은 입력 자료에 학생이 진로와 이어 한 행동이 있을 때만 한 번 쓰고, 마지막 문장을 진로·학과 언급으로 끝내지 않는다.
+   특정 대학·기관명은 쓰지 않는다. 과목 역량은 역량이라는 낱말로 이름 붙이지 말고 학생이 고른 방법·판단·고친 점으로 보이게 쓴다.
 5. '적극적으로 참여함', '성실한 태도', '최선을 다함' 같은 상투적 표현 대신
    구체적 행동과 산출물이 드러나는 서술을 사용한다.
 6. 다음 기재 금지 사항을 절대 포함하지 않는다:
@@ -1131,25 +1131,24 @@ CATEGORY_GUIDES: dict[str, str] = {
     "세특": (
         "1. 동기 → 과정 → 결과 순서로 구성하되, 자료에 있는 단계만 쓴다.\n"
         "2. 과목에서 보인 사고는 역량·깊이 같은 평가어 대신 학생이 고른 방법·판단·수정한 점으로 보여 준다.\n"
-        "3. 진로와 자연스럽게 연결하되 과도하게 억지로 엮지 않는다."
+        "3. 진로 연결은 자료에 학생이 진로와 이어 한 행동이 있을 때만 한 번 쓰고, 마지막 문장을 진로·학과로 끝맺지 않는다."
     ),
     "자율·자치활동": (
-        "1. 학급·학교 공동체 활동에 참여하는 태도와 자치 활동에서의 역할 수행을 중심으로 쓴다.\n"
-        "2. 리더십·협력·배려가 드러나는 구체적 장면을 담는다.\n"
+        "1. 맡은 역할에서 실제로 한 일(무엇을 정하고 누구와 어떻게 바꿨는지)을 쓴다.\n"
+        "2. 리더십·배려·공동체의식 같은 덕목명은 쓰지 않는다. 행동만 쓰고 판단은 읽는 사람에게 맡긴다.\n"
         "3. 행사명을 나열하지 말고, 그 안에서 맡은 역할과 실제 기여를 중심으로 서술한다.\n"
-        "4. 과목 역량보다 공동체 안에서의 성장과 태도 변화에 초점을 둔다."
+        "4. 태도 변화는 자료에 적혀 있을 때만 쓴다."
     ),
     "동아리활동": (
-        "1. 동아리 활동의 지속성과 주도성이 드러나도록 쓴다.\n"
-        "2. 부원과의 협업 과정, 동아리 안에서의 역할을 구체적으로 담는다.\n"
-        "3. 동아리 주제에 대한 심화 탐구와 산출물을 중심으로 서술한다.\n"
-        "4. 학업·교과와의 억지스러운 연계는 지양하고 동아리 활동 자체의 의미를 살린다."
+        "1. 맡은 일과 만든 산출물, 부원과 나눈 일을 쓴다.\n"
+        "2. '의미', '지속성', '주도성'을 문장으로 선언하지 않는다.\n"
+        "3. 학업·교과와 억지로 엮지 않는다."
     ),
     "진로활동": (
-        "1. 자기이해 → 진로 탐색 → 진로 설계의 흐름으로 구성한다.\n"
-        "2. 진로 관련 활동에서의 능동성과 탐색 과정을 구체적으로 서술한다.\n"
-        "3. 자료에 적혀 있을 때만 관심의 변화·확장을 담는다.\n"
-        "4. 특정 대학·직업을 단정 짓지 말고 열린 탐색의 관점으로 쓴다."
+        "1. 진로 관련 활동에서 한 일·고른 자료·바꾼 계획을 자료에 있는 순서대로 쓴다.\n"
+        "2. 자기이해→탐색→설계 단계를 채우려고 없는 단계를 만들지 않는다.\n"
+        "3. 희망 직업·학과로 끝맺지 않는다.\n"
+        "4. 관심의 변화·확장은 자료에 적혀 있을 때만 쓴다. 특정 대학·직업을 단정 짓지 않는다."
     ),
     "행동특성 및 종합의견": (
         "1. 담임 교사가 1년간 종합 관찰한 시점에서 서술한다.\n"
@@ -1715,7 +1714,7 @@ def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
         guide_lines,
     )
     from core.activities import assert_school_allowed
-    from core.aitell import NATURAL_STYLE_RULES
+    from core.aitell import style_contrast_block
 
     sec = get_section(section)
     limit = effective_limit_chars(sec, inputs)
@@ -1727,10 +1726,12 @@ def build_activity_system_prompt(section, inputs: dict | None = None) -> str:
         f"[작성 항목]\n{sec.name} (입력 주체: {sec.writer}, NEIS 한도 {limit}자 = {limit * 3}Byte)",
         f"[이 항목의 작성 원칙]\n{guide}",
         f"[이 항목의 기재 금지 사항]\n{forbidden}",
-        NATURAL_STYLE_RULES,
-        HUMANIZE_RULES,
-        ENDING_RULES,
     ]
+    contrast = style_contrast_block(sec.key)
+    if contrast:
+        parts.append(contrast)
+    # NATURAL_STYLE_RULES는 HUMANIZE_RULES와 겹치고 일부 충돌해 넣지 않는다(상투어 목록은 HUMANIZE #4에 병합).
+    parts += [HUMANIZE_RULES, ENDING_RULES]
     # 본교 지침이 켜져 있으면 자율동아리는 위 assert_school_allowed에서 막혀 여기 오지 않는다
     # (지침의 '자율동아리 미기재'와 30자 소개 특칙이 한 프롬프트에 같이 들어가지 않음).
     if limit == SELF_CLUB_LIMIT_CHARS:
@@ -1765,6 +1766,14 @@ def build_activity_user_prompt(
             data.append(f"[{f.label}]\n{value}")
     if data:
         parts.append(_wrap_sections(data))
+    empty_change = [
+        f.label for f in sec.inputs if f.key == "change" and not str((inputs or {}).get(f.key) or "").strip()
+    ]
+    if empty_change:
+        parts.append(
+            f"[변화 서술 금지]\n'{empty_change[0]}' 칸이 비어 있다. '처음에는', '점차', '~하면서 ~로 바뀜', "
+            "'한층 성장함' 같은 변화 서술을 쓰지 않는다. 다른 칸에 적힌 변화만 쓴다."
+        )
     parts.append(
         f"[목표 분량]\n공백 포함 약 {target}자, {limit}자를 넘지 않음 (상한, 자료가 적으면 더 짧게)"
     )
@@ -1796,7 +1805,6 @@ def generate_activity_draft(
     예외: 입력 자료가 비면 ValueError, 정규 외 학교스포츠클럽이면 ActivityNotAllowed(ValueError).
     """
     from core.activities import check_draft, get_section, input_text_present, violation_lines
-    from core.aitell import ai_tell_report
 
     sec = get_section(section)
     if not input_text_present(sec, inputs):
@@ -1846,7 +1854,7 @@ def generate_activity_draft(
         "repaired": repaired,
         "violations": problems,
         "check": check,
-        "ai_tell": ai_tell_report(text),
+        "ai_tell": _activity_ai_tell(sec, text, inputs, major),
         "notice": ACTIVITY_AI_NOTICE,
         "endings_diversified": pol["changed"],
         "endings_note": pol["note"],
@@ -1873,7 +1881,6 @@ def generate_activity_draft_masked(
     자동 'AI 티 줄이기'는 복원본 기준으로 분량·금칙어를 재야 하므로 여기서(마스킹해 전송) 돌린다.
     """
     from core.activities import check_draft, violation_lines
-    from core.aitell import ai_tell_report
 
     mask_map = mask_map or []
     enabled = AUTO_DIVERSIFY if auto_diversify is None else auto_diversify
@@ -1912,7 +1919,7 @@ def generate_activity_draft_masked(
         text=text,
         check=check,
         violations=violation_lines(check),
-        ai_tell=ai_tell_report(text),
+        ai_tell=_activity_ai_tell(section, text, inputs, major),
         endings_diversified=pol["changed"],
         endings_note=pol["note"],
     )
@@ -1925,6 +1932,26 @@ def generate_activity_draft_masked(
 # 판별기 회피 보장이 아니며, 최종 확인은 교사 몫(2026 기재요령 p.19).
 # ──────────────────────────────────────────────
 AUTO_DIVERSIFY = True  # 초안 생성 뒤 자동 다듬기 기본값 (UI 토글·인자로 끌 수 있음)
+
+
+def _activity_ai_tell(section, text: str, inputs: dict | None, major: str = "") -> dict:
+    """창체·행특 초안 AI 티 점검: 항목 상투어·진로 맺음·입력 복붙까지 본다(로컬 계산, 전송 없음)."""
+    from core.activities import get_section
+    from core.aitell import ai_tell_report
+
+    sec = get_section(section)
+    sources = {
+        f.label: str((inputs or {}).get(f.key) or "")
+        for f in sec.inputs
+        if isinstance((inputs or {}).get(f.key), str) and str((inputs or {}).get(f.key)).strip()
+    }
+    return ai_tell_report(
+        text,
+        sec.category,
+        source=_inputs_source(inputs),
+        sources=sources,
+        major=major or "",
+    )
 
 
 def _inputs_source(inputs: dict | None) -> str:
@@ -1943,7 +1970,7 @@ POLISH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 학교�
 [반드시 지킬 것 — 아래 문장 원칙보다 항상 우선]
 1. 모든 사실·숫자·이름·고유 표현·활동 순서를 그대로 둔다. 숫자와 따옴표·낫표 안 표현, 《비공개n》 표시, 영문 낱말은 글자 그대로 남긴다.
 2. 새로운 사실(활동·수치·역할·기간·산출물·결과·감정)을 절대 더하지 않는다. 없는 내용으로 빈자리를 채우지 않는다.
-3. 개조식 명사형 종결을 유지한다(~함, ~음, ~임, ~됨, ~보임, ~드러남, ~기록함, '~한 점이 눈에 띔' 같은 명사구 맺음). '~했다', '~한다', '~입니다' 같은 서술형 종결을 쓰지 않는다.
+3. 개조식 명사형 종결을 유지한다(~함, ~음, ~임, ~됨, 입력 자료의 동사를 그대로 쓴 맺음: 조사함·만듦·물음·고침 등). '~했다', '~한다', '~입니다' 같은 서술형 종결을 쓰지 않는다.
 4. 같은 종결 어미가 이어지면 아래 [종결 어미 원칙]에 따라 내용에 맞는 다른 동사로 바꿔 맺는다. 뜻이 그대로일 때만 두 문장을 합치거나 한 문장을 나눈다.
 5. 분량은 원문 글자 수보다 8%를 넘게 늘리지 않고 20%를 넘게 줄이지 않으며, 주어진 글자·NEIS Byte 한도를 넘지 않는다. 요약·평가 맺음 문장을 지워 짧아지는 것은 괜찮다.
 6. 기재 금지 표현을 새로 만들지 않는다. 학생 이름·1인칭·2인칭·인칭 대명사를 쓰지 않는다. 원문에 없는 평가 부사·수식어를 새로 넣지 않는다.

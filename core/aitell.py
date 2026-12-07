@@ -68,6 +68,23 @@ STOCK_PHRASES: tuple[tuple[str, str, int], ...] = (
         "덕목명+보임(책임감을 보임 등)",
         0,
     ),
+    # 덕목명 + 발휘·실천·보여 ('리더십을 발휘함', '공동체 의식을 실천함', '배려를 보여')
+    (
+        r"(?:리더십|공동체\s?의식|배려|협력)(?:을|이|를)?\s?(?:발휘|실천|보여)",
+        "덕목명+발휘(리더십을 발휘함 등)",
+        0,
+    ),
+    # 도입 정형구 ('~에 관심을 가지고', '흥미를 느껴', '궁금증이 생겨')
+    (
+        r"(?:관심|흥미|호기심|궁금증)(?:을|이)\s?(?:가지|갖|느끼|느껴|품|생겨)",
+        "관심을 가짐(도입 정형구)",
+        0,
+    ),
+    (r"바탕으로", "~을 바탕으로", 0),
+    (r"열정|열의", "열정/열의", 0),
+    # 어미 대체어가 새 틱이 된 말 (한 번은 괜찮고 두 번째부터 지적)
+    (r"눈에\s?띔|눈에\s?띄었", "눈에 띔", 1),
+    (r"이끎", "이끎", 1),
     # 추상 한자어 동사 (생기부 사실 서술에 어울리지 않는 큰 말)
     (
         r"(?:조망|고찰|모색|제고|체화|내면화|확립)(?:함|하[는고며여였]|했)",
@@ -106,8 +123,13 @@ GROUNDED_MODIFIERS: tuple[tuple[str, str], ...] = (
     (r"정밀(?:한|하게|히)", "정밀"),
     (r"정량적(?:으로|인)?", "정량"),
     (r"심층적(?:으로|인)?", "심층"),
+    # 변화 서사 표지: '변화·성장'/'관심 변화' 칸이 비었는데 '처음에는 ~했으나 점차 ~함'을 지어낸 흔적.
+    # 어간이 '|'로 여럿이면 하나라도 입력에 있으면 근거 있음으로 본다.
+    (r"처음(?:에는|엔)", "처음"),
+    (r"점차|차츰|점점", "점차|차츰|점점"),
+    (r"변화(?:함|했|를\s?보)", "변화"),
 )
-_MODIFIER_RES = tuple((re.compile(p), stem) for p, stem in GROUNDED_MODIFIERS)
+_MODIFIER_RES = tuple((re.compile(p), tuple(stem.split("|"))) for p, stem in GROUNDED_MODIFIERS)
 
 
 def ungrounded_modifiers(draft: str, source: str | None) -> list[str]:
@@ -119,8 +141,8 @@ def ungrounded_modifiers(draft: str, source: str | None) -> list[str]:
     if not src or not (draft or "").strip():
         return []
     hits: list[tuple[int, str]] = []
-    for rx, stem in _MODIFIER_RES:
-        if stem in src:
+    for rx, stems in _MODIFIER_RES:
+        if any(s in src for s in stems):
             continue
         hits += [(m.start(), m.group()) for m in rx.finditer(draft)]
     out: list[str] = []
@@ -145,15 +167,17 @@ def _sentences(text: str) -> list[str]:
 
 
 # 묶어서 셀 상투적 복합 어미 (그 밖에는 마지막 한 글자: '정리함'·'답함' → '함')
-_COMPOUND_ENDINGS = ("드러남", "성장함", "돋보임", "보임", "기름", "키움", "보여줌")
+_COMPOUND_ENDINGS = ("드러남", "성장함", "돋보임", "보임", "기름", "키움", "보여줌", "눈에띔")
 
 
 def _ending(sentence: str) -> str:
-    """문장의 종결 어미 키(예: '보임', '드러남', '함', '임')."""
+    """문장의 종결 어미 키(예: '보임', '드러남', '함', '임', '눈에띔')."""
     words = _WORD_RE.findall(sentence)
     if not words:
         return ""
     last = words[-1]
+    if "".join(words[-2:]).endswith("눈에띔"):  # '~한 점이 눈에 띔'은 띄어 써도 한 어미로 센다
+        return "눈에띔"
     for c in _COMPOUND_ENDINGS:
         if last.endswith(c):
             return c
@@ -206,7 +230,7 @@ def _ending_findings(sents: list[str]) -> list[dict]:
             "repeated_ending",
             "같은 어미 반복",
             f"같은 어미 {cnt}회 반복: 「~{top}」 ({cnt}/{len(ends)}문장)",
-            "일부 문장은 '~드러남', '~이끎', '~정리함'처럼 내용에 맞는 다른 동사로 맺거나 두 문장을 하나로 합치기",
+            "일부 문장은 입력 자료의 동사(조사함·만듦·물음·고침 등)로 맺거나 두 문장을 하나로 합치기",
             cnt,
             min(4 + 2 * (cnt - min_cnt), 14),
             [s[-20:] for s in sents if _ending(s) == top][:3],
@@ -222,13 +246,15 @@ def _length_findings(sents: list[str]) -> list[dict]:
     if mean == 0:
         return []
     cv = statistics.pstdev(lengths) / mean
-    if cv >= 0.2:
+    ratio = max(lengths) / max(min(lengths), 1)
+    # 변동계수 0.2 미만, 또는 0.25 미만이면서 최장/최단이 1.8배 미만(긴 문장·짧은 문장 대비가 없음)
+    if not (cv < 0.2 or (cv < 0.25 and ratio < 1.8)):
         return []
     return [
         _finding(
             "uniform_length",
             "문장 길이가 고름",
-            f"{len(sents)}문장 평균 {mean:.0f}자, 변동계수 {cv:.2f} (0.2 미만)",
+            f"{len(sents)}문장 평균 {mean:.0f}자, 변동계수 {cv:.2f}, 최장/최단 {ratio:.1f}배",
             "짧은 관찰 문장과 과정을 풀어 쓴 긴 문장을 섞어 리듬 바꾸기",
             len(sents),
             8,
@@ -253,6 +279,236 @@ def _opening_findings(sents: list[str]) -> list[dict]:
             cnt,
             min(3 * (cnt - 2), 9),
             [top],
+        )
+    ]
+
+
+# 문장 구조 획일: 연결어미('~며', '~면서', '~하고', '~하여', '~해') 개수로 문장 꼴을 0/1/2+로 본다.
+_CLAUSE_RE = re.compile(r"(?:며|면서|하고|하여|해)$")  # ~며(읽으며·나누며 포함)
+_CLAUSE_EXCLUDE = ("위해", "통해", "대해", "의해", "관해", "인해")
+# 장면 틀 첫머리: '~시간에', '~에서'(활동에서·과정에서 포함)로 여는 문장
+_FRAME_OPEN_RE = re.compile(r"(?:에서|시간에)$")
+
+
+def _clause_shape(sentence: str) -> int:
+    words = _WORD_RE.findall(sentence)
+    n = sum(1 for w in words if _CLAUSE_RE.search(w) and not w.endswith(_CLAUSE_EXCLUDE))
+    return min(n, 2)
+
+
+def _clause_shape_findings(sents: list[str]) -> list[dict]:
+    """한 문장 꼴(연결어미 1개 또는 2개 이상)이 4문장 이상 중 75% 이상, 장면 틀 첫머리 3문장 이상.
+
+    연결어미 없는 짧은 문장이 고른 경우(개조식 사실 나열)는 길이 점검이 맡으므로 여기서는 보지 않는다.
+    """
+    out = []
+    if len(sents) >= 4:
+        shapes = [_clause_shape(s) for s in sents]
+        top, cnt = Counter(shapes).most_common(1)[0]
+        if top >= 1 and cnt / len(shapes) >= 0.75:
+            label = "~하며 ~함" if top == 1 else "~하며 ~하고 ~함"
+            out.append(
+                _finding(
+                    "uniform_shape",
+                    "문장 구조가 고름",
+                    f"{len(sents)}문장 중 {cnt}문장이 「{label}」 꼴(연결어미 {top}{'개 이상' if top == 2 else '개'})",
+                    "몇 문장은 연결어미 없이 한 사실만 짧게 쓰고, 과정이 이어지는 곳만 이어 쓰기",
+                    cnt,
+                    6,
+                    [s[:20] for s, sh in zip(sents, shapes) if sh == top][:3],
+                )
+            )
+    frames = []
+    for s in sents:
+        words = _WORD_RE.findall(s)[:2]
+        hit = next((w for w in words if _FRAME_OPEN_RE.search(w)), None)
+        if hit:
+            frames.append(" ".join(words[: words.index(hit) + 1]))
+    if len(frames) >= 3:
+        out.append(
+            _finding(
+                "frame_opening",
+                "장면 틀로 여는 문장 반복",
+                f"「~에서」·「~시간에」로 시작하는 문장 {len(frames)}개",
+                "장소·시간 틀은 처음 한 번만 쓰고, 다음 문장은 행동이나 대상으로 바로 시작하기",
+                len(frames),
+                min(3 * (len(frames) - 2), 9),
+                frames[:3],
+            )
+        )
+    return out
+
+
+# 항목별(창체) 상투어 — ai_tell_report(category=...)로 받은 항목에서만 본다.
+# (정규식, 표시 라벨, 허용 횟수)
+CATEGORY_STOCK: dict[str, tuple[tuple[str, str, int], ...]] = {
+    "autonomy": (
+        (r"공동체\s?의식", "공동체 의식", 0),
+        (r"솔선수범", "솔선수범", 0),
+        (r"학급\s?분위기를", "학급 분위기를 ~", 0),
+        (r"구성원(?:들)?(?:과|을)\s?(?:배려|화합)", "구성원과 화합·배려", 0),
+        (r"봉사\s?정신", "봉사 정신", 0),
+    ),
+    "club": (
+        (r"부원(?:들)?과\s?협력하여", "부원들과 협력하여", 0),
+        (r"성실히\s?참여", "성실히 참여", 0),
+        (r"탐구\s?의지", "탐구 의지", 0),
+        (r"열의를\s?가지고", "열의를 가지고", 0),
+    ),
+    "career": (
+        (r"꿈을\s?(?:구체화|키움|키워)", "꿈을 구체화함", 0),
+        (r"진로\s?(?:역량|의식|성숙)", "진로 역량·의식", 0),
+        (r"진로를\s?(?:설계|구체화)함", "진로를 구체화함", 0),
+        (r"시야를\s?넓", "시야를 넓힘", 0),
+        (r"관심을\s?(?:확장|넓)", "관심을 확장함", 0),
+    ),
+}
+
+
+def category_key(category: str | None) -> str | None:
+    """항목 이름('자율·자치활동'·'동아리활동'·'진로활동'·'autonomy' 등)을 CATEGORY_STOCK 키로."""
+    c = (category or "").strip()
+    if not c:
+        return None
+    if c in CATEGORY_STOCK:
+        return c
+    if "행동" in c or "세특" in c:
+        return None
+    if "자율" in c or "자치" in c:
+        return "autonomy"
+    if "동아리" in c:
+        return "club"
+    if "진로" in c:
+        return "career"
+    return None
+
+
+def _category_stock_findings(text: str, category: str | None) -> list[dict]:
+    key = category_key(category)
+    if not key:
+        return []
+    out = []
+    for pattern, label, allowed in CATEGORY_STOCK[key]:
+        hits = [m.group().strip() for m in re.finditer(pattern, text)]
+        if len(hits) > allowed:
+            out.append(
+                _finding(
+                    "category_stock",
+                    f"항목 상투어 「{label}」",
+                    f"「{label}」 {len(hits)}회",
+                    "덕목·의미를 선언하지 말고 맡은 일·바꾼 것·만든 것을 그대로 적기",
+                    len(hits),
+                    min(3 * (len(hits) - allowed), 9),
+                    hits[:3],
+                )
+            )
+    return out
+
+
+# 진로 맺음: 마지막 문장이 진로·학과로 끝맺는데 입력 자료에 그 말이 없음
+_CAREER_TAIL_RE = re.compile(r"진로|희망\s?분야|관련\s?학과|전공|(?<!과)학과(?=\s?(?:진학|에|로|를|의))")
+_MAJOR_SUFFIX_RE = re.compile(r"(?:학과|학부|계열|과)$")
+
+
+def _major_terms(major: str | None) -> list[str]:
+    out: list[str] = []
+    for w in _WORD_RE.findall(major or ""):
+        for t in (w, _MAJOR_SUFFIX_RE.sub("", w)):
+            if len(t) >= 2 and t not in out:
+                out.append(t)
+    return out
+
+
+def _career_tail_findings(sents: list[str], source: str | None, major: str | None = None) -> list[dict]:
+    """마지막 문장에 진로·희망 분야·학과·전공(또는 희망 진로 핵심어)이 있고 입력 자료에 근거가 없으면 지적.
+
+    source가 None이면 근거를 판단할 수 없으므로 보지 않는다.
+    """
+    if source is None or len(sents) < 2:
+        return []
+    last = sents[-1]
+    src = re.sub(r"\s", "", source)
+    terms = [m.group() for m in _CAREER_TAIL_RE.finditer(last)]
+    terms += [t for t in _major_terms(major) if t in last]
+    ungrounded = [t for t in terms if re.sub(r"\s", "", t) not in src]
+    if not ungrounded:
+        return []
+    return [
+        _finding(
+            "career_closing",
+            "진로로 끝맺음",
+            f"마지막 문장이 「{ungrounded[0]}」(으)로 진로를 엮어 맺는데 입력 자료에 근거가 없음",
+            "진로 연결은 학생이 진로와 이어 한 행동이 자료에 있을 때만 쓰고, 마지막 문장은 실제 활동 사실로 끝내기",
+            1,
+            6,
+            [last[-30:]],
+        )
+    ]
+
+
+# 입력 복붙: 초안이 입력 자료 문장을 n어절 연속 그대로 옮긴 곳.
+# 교사 관찰 메모는 사실 문장을 그대로 써도 되므로 느슨하게(n+2어절) 본다.
+_LOOSE_SOURCE_HINTS = ("교사", "관찰", "메모")
+
+
+def source_copy(draft: str, sources: dict[str, str] | None, n: int = 6) -> list[tuple[str, str]]:
+    """초안이 입력 자료(라벨→본문)와 n어절 이상 연속으로 같은 곳 [(라벨, 어구)] (나온 순서, 중복 없음).
+
+    교사 관찰·메모 라벨은 n+2어절부터 본다. 이어지는 겹침은 가장 긴 한 구간으로 묶는다.
+    """
+    words = _WORD_RE.findall(draft or "")
+    out: list[tuple[str, str]] = []
+    for label, src in (sources or {}).items():
+        if not (src or "").strip():
+            continue
+        k = n + 2 if any(h in str(label) for h in _LOOSE_SOURCE_HINTS) else n
+        grams = _word_ngrams(src, k)
+        if not grams:
+            continue
+        i = 0
+        while i <= len(words) - k:
+            if tuple(words[i : i + k]) in grams:
+                j = i + k
+                while j < len(words) and tuple(words[j - k + 1 : j + 1]) in grams:
+                    j += 1
+                item = (str(label), " ".join(words[i:j]))
+                if item not in out:
+                    out.append(item)
+                i = j
+            else:
+                i += 1
+    return out
+
+
+def cross_section_overlap(texts: dict[str, str] | None, n: int = 3) -> list[tuple[str, str, str]]:
+    """항목(자율·동아리·진로 등) 초안끼리 n어절 연속으로 겹치는 어구 [(항목A, 항목B, 어구)].
+
+    같은 틀·같은 문장을 여러 항목에 돌려 쓴 흔적을 찾는다(순수 함수, UI 연결 없음).
+    짧은 기능어 n-gram 오탐을 줄이려 모든 어절이 2글자 이상인 것만 본다.
+    """
+    items = [(k, _word_ngrams(v, n)) for k, v in (texts or {}).items() if (v or "").strip()]
+    out: list[tuple[str, str, str]] = []
+    for i, (ka, ga) in enumerate(items):
+        for kb, gb in items[i + 1 :]:
+            for g in sorted(ga & gb):
+                if all(len(w) >= 2 for w in g):
+                    out.append((ka, kb, " ".join(g)))
+    return out
+
+
+def _source_copy_findings(text: str, sources: dict[str, str] | None) -> list[dict]:
+    hits = source_copy(text, sources)
+    if not hits:
+        return []
+    return [
+        _finding(
+            "source_copy",
+            "입력 문장 그대로 옮김",
+            f"입력 자료와 6어절 이상 같은 곳 {len(hits)}곳({', '.join(dict.fromkeys(lb for lb, _ in hits))})",
+            "입력 문장을 그대로 옮긴 곳 — 행동·대상만 남기고 새로 쓰기",
+            len(hits),
+            min(4 * len(hits), 8),
+            [ph[:30] for _lb, ph in hits[:3]],
         )
     ]
 
@@ -438,8 +694,48 @@ STYLE_CONTRAST_BLOCK = (
 )
 
 
+# 창체 항목별 문체 대조 예시 (활동 프롬프트 전용). 키는 core.activities.SECTIONS의 key.
+STYLE_CONTRAST_PAIRS_BY_SECTION: dict[str, tuple[tuple[str, str], ...]] = {
+    "autonomy": (
+        (
+            "학급 부반장으로서 책임감 있게 학급을 이끌며 공동체 의식을 보임.",
+            "청소 구역이 자주 비자 당번표를 요일별로 다시 짜서 게시함.",
+        ),
+    ),
+    "career": (
+        (
+            "진로 탐색 활동을 통해 자신의 적성을 이해하고 진로를 구체화함.",
+            "직업 인터뷰 질문지를 쓰다가 근무 시간 항목을 따로 묻기로 바꿈.",
+        ),
+    ),
+    "club": (
+        (
+            "부원들과 협력하여 탐구 활동에 성실히 참여하며 탐구 의지를 보임.",
+            "측정값이 조마다 달라 같은 컵으로 다시 재자고 제안함.",
+        ),
+    ),
+}
+
+
+def style_contrast_block(section: str | None) -> str:
+    """항목별 문체 대조 예시 블록(창체 자율·동아리·진로). 해당 항목 예시가 없으면 ""."""
+    pairs = STYLE_CONTRAST_PAIRS_BY_SECTION.get(category_key(section) or "", ())
+    if not pairs:
+        return ""
+    return (
+        "[이 항목의 문체 대조 예시 — 형식만 참고, 낱말·소재 사용 금지. 실제 초안은 입력 자료의 사실로만 쓴다]\n"
+        + "\n".join(f"- 피할 문장: {bad}\n  고친 문장: {good}" for bad, good in pairs)
+    )
+
+
+def _all_contrast_pairs():
+    yield from STYLE_CONTRAST_PAIRS
+    for pairs in STYLE_CONTRAST_PAIRS_BY_SECTION.values():
+        yield from pairs
+
+
 def example_overlap(text: str, source: str | None = None, n: int = 4) -> list[str]:
-    """출력이 문체 대조 예시 문장과 n어절 연속으로 겹치는 어구(베낌 의심).
+    """출력이 문체 대조 예시 문장(세특 공용 + 창체 항목별)과 n어절 연속으로 겹치는 어구(베낌 의심).
 
     입력 자료(source)에도 같은 어구가 있으면 베낀 것이 아니므로 뺀다.
     """
@@ -447,7 +743,7 @@ def example_overlap(text: str, source: str | None = None, n: int = 4) -> list[st
     if not grams:
         return []
     ex = set()
-    for bad, good in STYLE_CONTRAST_PAIRS:
+    for bad, good in _all_contrast_pairs():
         ex |= _word_ngrams(bad, n) | _word_ngrams(good, n)
     hit = grams & ex
     if source:
@@ -455,8 +751,8 @@ def example_overlap(text: str, source: str | None = None, n: int = 4) -> list[st
     return sorted(" ".join(g) for g in hit)
 
 
-def _example_copy_findings(text: str) -> list[dict]:
-    hits = example_overlap(text)
+def _example_copy_findings(text: str, source: str | None = None) -> list[dict]:
+    hits = example_overlap(text, source)
     if not hits:
         return []
     return [
@@ -542,8 +838,21 @@ def _dash_findings(text: str) -> list[dict]:
     ]
 
 
-def ai_tell_report(text: str) -> dict:
+def ai_tell_report(
+    text: str,
+    category: str | None = None,
+    *,
+    source: str | None = None,
+    sources: dict[str, str] | None = None,
+    major: str | None = None,
+) -> dict:
     """AI 문체 흔적 점검 결과.
+
+    선택 인자(주지 않으면 예전과 같은 점검만 한다):
+      category: 항목('자율·자치활동'·'동아리활동'·'진로활동' 또는 key) → 항목별 상투어 점검
+      source: 입력 자료 원문 → 진로 맺음 근거 판단, 문체 예시 베낌에서 입력에 있는 어구 제외
+      sources: {입력칸 라벨: 본문} → 입력 문장을 그대로 옮긴 곳 점검
+      major: 희망 진로/학과 → 진로 맺음 핵심어에 더한다(source에는 넣지 않는다)
 
     반환: {
       "score": 0-100 (높을수록 퇴고 권장 지점이 많음, 판정 아님),
@@ -561,13 +870,17 @@ def ai_tell_report(text: str) -> dict:
         + _ending_findings(sents)
         + _length_findings(sents)
         + _opening_findings(sents)
+        + _clause_shape_findings(sents)
         + _ngram_findings(text)
         + _repeated_np_findings(text)
         + _closing_findings(sents)
         + _capstone_findings(sents)
-        + _example_copy_findings(text)
+        + _career_tail_findings(sents, source, major)
+        + _example_copy_findings(text, source)
         + _dash_findings(text)
         + _translationese_findings(text)
+        + _category_stock_findings(text, category)
+        + _source_copy_findings(text, sources)
     )
     score = min(100, sum(f["weight"] for f in findings) * 2)
     level = "높음" if score >= 50 else "보통" if score >= 20 else "낮음"
@@ -604,7 +917,7 @@ NATURAL_STYLE_RULES = f"""[자연스러운 문체 원칙]
 1. 문장 길이와 구조를 섞는다. 짧은 관찰 문장과 과정을 풀어 쓴 긴 문장을 함께 쓰고, 모든 문장을 같은 틀로 나열하지 않는다.
 2. 구체적인 대상·행동·결과는 제공된 입력 자료에 있는 것만 쓴다. 자료에 없는 수치·장면·산출물을 만들지 않는다.
 3. 다음 상투 표현은 쓰지 않거나 한 번 이하로만 쓴다: '{_STOCK_LABELS}'.
-4. 같은 종결 어미('~함', '~보임', '~성장함' 등)를 연달아 쓰지 않는다. 내용에 맞는 동사로 맺는다(예: ~정리함, ~이끎, ~바꿈, ~드러남).
+4. 같은 종결 어미('~함', '~보임', '~성장함' 등)를 연달아 쓰지 않는다. 입력 자료의 동사를 그대로 쓴다(조사함·만듦·물음·고침 등).
 5. '첫째·둘째', '또한·더불어·나아가'로 이어 붙이는 나열 틀을 쓰지 않는다.
 6. 마지막 문장을 '앞으로가 기대됨', '발전 가능성이 큼' 같은 덕담·요약으로 끝내지 않는다. 관찰된 변화나 구체적 장면으로 맺는다.
 7. 추상적 칭찬보다 교사가 직접 본 구체적 순간(무엇을 하다가, 어떻게 바꿨는지)을 중심에 둔다.
@@ -615,12 +928,12 @@ NATURAL_STYLE_RULES = f"""[자연스러운 문체 원칙]
 # 모든 생성·재작성·분량 조절 프롬프트에 넣는 공용 '사람이 쓴 듯한 문장' 블록.
 # humanize-korean 분류표(번역투·피동·접속어 남발·기계적 병렬·관용구·리듬 균일성) 중
 # 개조식 생기부 문체에 맞는 것만 추렸다. 판별기 회피용이 아니라 퇴고 품질 지침이다.
-HUMANIZE_RULES = """[사람이 쓴 듯한 문장 원칙]
+HUMANIZE_RULES = f"""[사람이 쓴 듯한 문장 원칙]
 ※ 아래 원칙이 사실 추가 금지, 개조식 명사형 종결, 글자·바이트 한도, 기재 금지 규칙과 부딪치면 언제나 뒤의 규칙을 따른다.
-1. 문장 길이에 강약을 둔다. 짧은 관찰 문장과 과정을 이어 쓴 긴 문장을 섞고, 같은 길이·같은 틀의 문장을 나란히 늘어놓지 않는다. 25자 안팎의 짧은 문장을 하나 이상 넣고, 계기로 시작하는 문장을 하나 이상 쓴다. 단 자료에 계기가 없으면 계기를 만들지 않는다.
-2. 종결 어미는 내용에 맞는 동사로 고른다(~정리함, ~이끎, ~바꿈, ~드러남, ~기록함, ~한 점이 눈에 띔 등). 같은 어미를 세 문장 넘게 잇지 않는다.
+1. 문장 길이는 내용에 따라 달라지게. 사실 하나만 담으면 짧게, 과정이 이어지면 길게. 정해진 개수·자리를 채우려고 문장을 만들지 않는다. 모든 문장을 '~하며 ~함' 같은 한 틀이나 '~시간에', '~활동에서' 같은 장면 틀로 열지 않는다.
+2. 종결 어미는 입력 자료의 동사를 그대로 쓴다(조사함·만듦·물음·고침 등). 특정 낱말로 바꿔 돌려 막지 않는다. 같은 어미를 세 문장 넘게 잇지 않는다.
 3. 입력 자료에 있는 구체적 장면·동작·대상·수치를 앞세운다. 자료에 없는 내용은 만들지 않는다.
-4. '역량', '함양', '다양한', '적극적으로', '깊이 있는', '주도적으로' 같은 추상어·평가어는 꼭 필요한 곳에만 한 번 이하로 쓴다.
+4. '역량', '함양', '다양한', '적극적으로', '깊이 있는', '주도적으로' 같은 추상어·평가어는 꼭 필요한 곳에만 한 번 이하로 쓴다. 다음 상투 표현도 쓰지 않거나 한 번 이하로만 쓴다: '{_STOCK_LABELS}'.
 5. 번역투를 풀어 쓴다: '~에 대해 조사함'→'~을 조사함', '~에 있어'→'~에서', '~을 가지고 있음'→'~이 있음', '~와 관련하여'→'~에'.
 6. 피동·이중 피동('~되어짐', '~에 의해 ~됨')을 줄이고 행동이 앞에 오는 능동 서술로 쓴다.
 7. '이를 통해', '이러한 경험을 바탕으로', '또한', '더불어', '나아가'로 문장을 잇지 않는다. 앞뒤 내용이 흐름을 만들게 한다.
@@ -631,4 +944,6 @@ HUMANIZE_RULES = """[사람이 쓴 듯한 문장 원칙]
 12. 줄표(—), 글머리표, 번호, 따옴표 강조, 마크다운 서식을 쓰지 않는다. 학생 이름·인칭 대명사를 쓰지 않는다.
 13. 평가 부사(구체적으로, 명확히, 바르게, 정확히, 꼼꼼히, 끝까지, 스스로, 다각도로, 면밀히, 철저히)와 정도 수식어(미세한, 세밀한, 정밀한, 정량적, 심층적)는 입력 자료에 같은 말이 있을 때만 쓴다. 입력에 없는 세부 동작(데이터를 기록함, 그래프로 시각화함 등)을 만들지 않는다.
 14. 덕목에 이름을 붙여 '보임'으로 맺지 않는다(유연함·꼼꼼함·책임감·성실함을 보임). 그 덕목이 드러난 행동만 적고, 근거 행동이 자료에 없으면 그 낱말을 지운다. 지운 자리를 새 사실로 채우지 않는다.
-15. 한 사실은 한 번만 쓴다. 같은 관찰을 말만 바꿔 다시 서술하거나 뜻이 같은 동사 둘을 겹쳐 쓰지 않는다(분석하고 검토함). 같은 명사구는 한 문장과 이웃 문장에서 한 번만 쓰고, 입력 두 곳에 같은 말이 겹치면 하나로 합쳐 서술한다('오차 원인을 되짚어 보며 오차 원인을 분석함'→'오차 원인을 되짚어 분석함'). 쓸 사실이 떨어지면 목표 분량보다 짧아도 거기서 끝낸다. 활동은 일어난 순서대로 쓴다."""
+15. 한 사실은 한 번만 쓴다. 같은 관찰을 말만 바꿔 다시 서술하거나 뜻이 같은 동사 둘을 겹쳐 쓰지 않는다(분석하고 검토함). 같은 명사구는 한 문장과 이웃 문장에서 한 번만 쓰고, 입력 두 곳에 같은 말이 겹치면 하나로 합쳐 서술한다('오차 원인을 되짚어 보며 오차 원인을 분석함'→'오차 원인을 되짚어 분석함'). 쓸 사실이 떨어지면 목표 분량보다 짧아도 거기서 끝낸다. 활동은 일어난 순서대로 쓴다.
+16. 입력 자료에 변화·성장 내용이 없으면 '처음에는', '점차', '~하면서 ~로 바뀜', '한층 성장함' 같은 변화 서술을 쓰지 않는다. 변화는 자료에 적힌 것만 쓴다.
+17. 입력 문장을 6어절 넘게 그대로 옮기지 않는다. 행동·대상만 남기고 교사의 관찰 문장으로 새로 쓴다."""

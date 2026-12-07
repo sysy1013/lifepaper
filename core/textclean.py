@@ -146,6 +146,18 @@ def normalize_spaces(s: str) -> str:
     return _SPECIAL_SPACE_RE.sub(" ", s)
 
 
+def normalize_input(s: str | None) -> str:
+    """사용자 입력(붙여넣기·업로드) 정규화: 조합형(NFD, 맥) 한글 → 완성형(NFC), CRLF/CR → LF.
+
+    NFD 한글은 '김'이 자모 3글자로 쪼개져 마스킹·규칙 검출이 실패하고 글자 수·바이트가
+    2~3배로 과대 계산된다. 보이는 글자는 바뀌지 않는다.
+    """
+    if not s:
+        return ""
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    return unicodedata.normalize("NFC", s)
+
+
 def strip_markdown(s: str) -> str:
     """코드 펜스·제목 기호·글머리표·번호·굵게 표시 등 마크다운 흔적을 지운다.
 

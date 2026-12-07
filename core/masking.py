@@ -279,7 +279,8 @@ _PHONE_PATTERN = re.compile(r"(?<!\d)01[016-9]" + _PHONE_SEP + r"\d{3,4}" + _PHO
 # 주민등록번호
 _RRN_PATTERN = re.compile(r"\d{6}[-\s]?[1-4]\d{6}")
 # 이메일 주소
-_EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# 앞 lookbehind: 로컬부 문자열 중간에서 매번 다시 시작해 O(n^2)로 느려지는 것을 막는다.
+_EMAIL_PATTERN = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 # 자동 탐지 시 이름 후보의 최대 개수 (오탐으로 본문이 훼손되는 것을 막기 위한 상한)
 _AUTO_NAME_LIMIT = 10
@@ -295,7 +296,7 @@ def suggest_mask_candidates(
     - 학번 후보: 5자리 숫자.
     빈도 높은 순으로 최대 5개, 중복·기존 등록어·불용어는 제외한다.
     """
-    existing = existing or []
+    existing = [_nfc(e) for e in (existing or [])]
     name_counts: Counter = Counter()
     student_suffix_counts: Counter = Counter()
     number_counts: Counter = Counter()
@@ -353,9 +354,13 @@ def suggest_mask_candidates(
     return [w for w, _ in candidates][:5]
 
 
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s) if s else s
+
+
 def build_mask_map(mask_words: list[str]) -> list[tuple[str, str]]:
     """마스킹 단어 → 치환 토큰 쌍 목록을 만든다. 긴 단어부터 치환되도록 정렬."""
-    words = {w.strip() for w in mask_words if w and w.strip()}
+    words = {_nfc(w).strip() for w in mask_words if w and w.strip()}
     # 토큰 문법('《비공개N》')의 일부인 단어는 등록하지 않는다 (복원 시 토큰과 뒤섞임).
     words = {w for w in words if not _is_token_fragment(w)}
     uniq = sorted(words, key=lambda w: (-len(w), w))
@@ -372,7 +377,10 @@ _OPEN = "《〈<＜«‹「『"
 _CLOSE = "》〉>＞»›」』"
 _LOOSE_TOKEN_RE = re.compile(
     rf"[{_OPEN}]{{1,2}}\s*비공개\s*(\d+)\s*[{_CLOSE}]{{0,2}}"
-    rf"|(?<![가-힣])비공개\s?(\d+)(?!\d)(?:\s*[{_CLOSE}]{{1,2}})?"
+    # 괄호 없는 형태는 '비공개1는'·'비공개1》'처럼 붙여 쓴 경우만 복원한다. 원문의 '비공개 2회'
+    # (띄어쓰기·단위 명사)를 이름으로 바꾸면 본문이 훼손되므로 복원하지 않는다(경고로 남음).
+    rf"|(?<![가-힣])비공개(\d+)(?!\d)"
+    rf"(?:\s*[{_CLOSE}]{{1,2}}|(?=[은는이가을를의와과도만에로으께랑]|[^가-힣]|$))"
 )
 # 복원 후에도 남은 토큰 흔적 탐지용
 _LEFTOVER_TOKEN_RE = re.compile(r"비공개\s?\d+")
@@ -416,8 +424,11 @@ def apply_mask(text: str, mask_map: list[tuple[str, str]]) -> str:
     """
     if not text or not mask_map:
         return text
+    # 조합형(NFD, 맥) 본문·등록어도 완성형으로 맞춰야 같은 이름으로 찾는다.
+    text = _nfc(text)
     table: dict[str, str] = {}
     for word, token in mask_map:
+        word = _nfc(word)
         if word and word not in table and not _is_token_fragment(word):
             table[word] = token
     if not table:
@@ -615,7 +626,7 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
     이미 등록된 단어(existing)와 포함 관계인 표현은 제외하며,
     긴 표현이 먼저 치환되도록 길이 내림차순으로 반환한다.
     """
-    existing = existing or []
+    existing = [_nfc(e) for e in (existing or [])]
     texts = [t for t in (texts or []) if t]
     n_texts = len(texts)
 

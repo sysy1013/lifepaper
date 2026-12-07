@@ -370,10 +370,13 @@ def decode_text_bytes(data: bytes) -> tuple[str, str, bool]:
 
 
 def _clean_extracted(text: str) -> str:
-    """BOM·제로폭 문자·제어 문자 등 보이지 않는 문자를 지운다(보이는 글자는 그대로)."""
-    from core.textclean import strip_invisible
+    """BOM·제로폭 문자·제어 문자 등 보이지 않는 문자를 지운다(보이는 글자는 그대로).
 
-    return strip_invisible(text or "")
+    조합형(NFD) 한글은 완성형(NFC)으로, CRLF/CR 줄바꿈은 LF로 맞춘다(글자 수 과대·검출 누락 방지).
+    """
+    from core.textclean import normalize_input, strip_invisible
+
+    return strip_invisible(normalize_input(text or ""))
 
 
 def read_uploaded_file(uploaded_file) -> str:
@@ -425,26 +428,59 @@ _NON_SUBJECT_LABELS = frozenset(
 )
 
 
+# 과목명으로 인정할 낱말 조각(교육과정 과목·영역명). 이 중 하나를 포함하거나 '(n학기)' 접두가
+# 붙어야 과목 헤더로 본다 → '탐구 질문:'·'핵심 개념:' 같은 본문 소제목을 과목으로 오인하지 않는다.
+_SUBJECT_STEMS = (
+    "국어", "문학", "독서", "화법", "작문", "언어", "매체", "고전",
+    "수학", "확률", "통계", "미적분", "기하", "대수", "경제 수학", "인공지능",
+    "영어", "일본어", "중국어", "독일어", "프랑스어", "스페인어", "러시아어", "아랍어",
+    "베트남어", "한문", "외국어",
+    "사회", "역사", "한국사", "세계사", "동아시아", "지리", "윤리", "정치", "법과", "경제",
+    "문화", "철학", "논리", "심리", "교육학", "종교", "보건", "환경", "생태", "진로",
+    "과학", "물리", "화학", "생명", "지구", "천문", "융합", "탐구",
+    "정보", "프로그래밍", "데이터", "소프트웨어", "기술", "가정", "공학", "로봇", "창의",
+    "음악", "미술", "체육", "스포츠", "운동", "연극", "영화", "디자인", "예술", "감상",
+    "자율", "동아리", "봉사", "행동특성", "창체", "교양", "실용", "여행", "직업", "경영",
+)
+# 과목명이 이 낱말로 끝나면 본문 소제목으로 본다('과학 탐구 질문', '핵심 개념').
+_LABEL_TAILS = frozenset(
+    {
+        "질문", "개념", "내용", "주제", "동기", "결과", "과정", "계획", "소감", "정리", "요약",
+        "의견", "생각", "평가", "방법", "목표", "결론", "느낀점", "배운점", "점", "참고", "출처",
+        "예시", "비고", "답변", "키워드", "자료", "가설", "근거", "한계", "시사점", "메모", "핵심",
+    }
+)
+
+
 def _is_subject_header(m) -> bool:
     name = m.group(1).strip()
-    return (
+    if not (
         _SUBJECT_NAME_MIN <= len(name) <= _SUBJECT_NAME_MAX
         and _HANGUL_RE.search(name) is not None
         and name not in _NON_SUBJECT_LABELS
-    )
+    ):
+        return False
+    if name.split()[-1] in _LABEL_TAILS:
+        return False
+    has_semester = m.group(0).lstrip()[:1] in "(（"
+    return has_semester or any(stem in name for stem in _SUBJECT_STEMS)
 
 
 def split_by_subject(text: str) -> list[tuple[str, str]]:
     """'과목명: 내용' 형식으로 여러 과목이 붙어 있는 텍스트를 과목별로 분리한다.
 
     과목 헤더가 2개 미만이면 분리하지 않고 [("", text)]를 반환해
-    기존 단일 텍스트 처리와 동일하게 동작한다.
+    기존 단일 텍스트 처리와 동일하게 동작한다. 첫 과목 헤더 앞에 본문이 있으면
+    과목명 ""인 세그먼트로 맨 앞에 넣는다(검사에서 빠지지 않게).
     """
     matches = [m for m in _SUBJECT_HEADER_RE.finditer(text or "") if _is_subject_header(m)]
     if len(matches) < 2:
         return [("", text)]
 
     segments: list[tuple[str, str]] = []
+    preamble = text[: matches[0].start()].strip()
+    if preamble:
+        segments.append(("", preamble))
     for i, m in enumerate(matches):
         subject = m.group(1).strip()
         start = m.end()

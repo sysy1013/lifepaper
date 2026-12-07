@@ -229,6 +229,13 @@ RULEBOOK: dict[str, dict] = {
         "source": GUIDE_AI,
         "judgment": True,
     },
+    "hint_mock_exam": {
+        "title": "모의고사 언급(교사 판단)",
+        "summary": "성적 표기 없이 모의고사를 언급 — 성적·등급·석차가 드러나면 기재 불가",
+        "exceptions": "",
+        "source": GUIDE_COMMON + " 모의고사 성적 기재 불가 — 단순 언급 여부는 교사 확인",
+        "judgment": True,
+    },
     "custom_word": {
         "title": "사용자 정의 금칙어",
         "summary": "교사가 등록한 금칙어(학교명·별칭·축제명 등)",
@@ -450,6 +457,10 @@ _DECIDE: dict[str, str] = {
         "유지 가능: 학생이 실제 수행한 탐구 과정에서 도구로 쓴 사실을 교사가 관찰한 경우 / "
         "삭제: AI가 만든 결과물을 학생 성과처럼 서술하거나 관찰 근거가 없으면 삭제 "
         "— 기재요령 p.19"
+    ),
+    "hint_mock_exam": (
+        "유지 가능: 성적·등급·석차 없이 학습 계획·태도만 서술하면 '모의고사' 낱말을 빼고 유지 / "
+        f"삭제: 모의고사 성적·등급·석차·결과가 드러나면 삭제 — {_P_COMMON}"
     ),
 }
 for _rid, _txt in _DECIDE.items():

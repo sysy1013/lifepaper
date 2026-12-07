@@ -109,6 +109,13 @@ def build_rules_only_result(
     segments = list(segments or [])
     if len(segments) > 1:
         findings = rules_only_review_multi(segments, custom_words, mask_map)
+        # 안전장치: 세그먼트 밖(과목 헤더 줄 등)에만 있는 검출도 빠뜨리지 않는다.
+        seen = {f["word"] for f in findings}
+        for f in rules_only_review(text, custom_words, mask_map):
+            if f["word"] not in seen:
+                f["subject"] = ""
+                findings.append(f)
+                seen.add(f["word"])
     else:
         findings = rules_only_review(text, custom_words, mask_map)
     return {

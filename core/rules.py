@@ -123,12 +123,12 @@ RULE_PATTERNS = [
     (
         # '줌'(Zoom 한글 표기)은 '보여 줌' 같은 개조식 종결과 겹쳐 오탐이 잦아 규칙에서 제외.
         # Gemini LLM 단계(core/gemini.py SYSTEM_PROMPT)가 이미 '줌'을 브랜드 예시로 명시해 판단함.
-        r"(?:구글|유튜브|네이버|카카오톡?|인스타그램|페이스북|틱톡|챗GPT|ChatGPT|GPT|제미나이|"
+        r"(?:구글|유튜브|(?<!굿)네이버|카카오톡?|인스타그램|페이스북|틱톡|챗GPT|ChatGPT|GPT|제미나이|"
         r"Zoom|넷플릭스|아이폰|아이패드|갤럭시|파워포인트|엑셀|"
         r"오픈AI|OpenAI|마이크로소프트|Microsoft|패들렛|Padlet|삼성(?!전자고|디지털)|"
         r"챗지피티|노션|카톡|메가스터디|대성마이맥|이투스|미리캔버스|캔바(?!스)|띵커벨|멘티미터|카훗|퀴즐렛|인프런|"
         r"(?<![A-Za-z])(?:YouTube|Google|Naver|Instagram|Facebook|TikTok|Netflix|Canva|Kahoot|Quizlet|"
-        r"Mentimeter|(?-i:Notion|EBS))(?![A-Za-z]))",
+        r"Mentimeter|EBS|(?-i:Notion))(?![A-Za-z])|이비에스)",
         "상업적 명칭/브랜드 의심",
         "기재요령: 상업적 명칭 기재 불가 (2026 기재요령 p.18-19)",
         "brand",
@@ -200,7 +200,7 @@ RULE_PATTERNS = [
     ),
     # 온라인 강좌(MOOC)·방과후학교 — 세특 입력 불가 항목
     (
-        r"(?:(?-i:(?<![A-Za-z])(?:K-MOOC|KOCW|MOOC)(?![A-Za-z]))|방과후\s*학교)",
+        r"(?:(?<![A-Za-z])(?:K-?MOOC|KOCW|MOOC)(?![A-Za-z])|케이무크|방과후\s*학교)",
         "MOOC/방과후학교 활동 의심 (세특 입력 불가 항목)",
         "기재요령: K-MOOC·MOOC·KOCW, 방과후학교 활동은 세특에 입력 불가 (2026 기재요령 p.118·149)",
         "mooc_afterschool",
@@ -219,7 +219,7 @@ RULE_PATTERNS = [
     # 'RCY'는 3글자 라틴 약어라 IGNORECASE면 'mercy' 같은 영단어의 'rcy'를 잡으므로
     # UN/WHO/MOS와 동일하게 (?-i:) + 알파벳 경계로 대문자 표기만 검출한다.
     (
-        r"(?:보이스카우트|걸스카우트|청소년적십자|우주소년단|해양소년단|"
+        r"(?:(?:보이|걸)\s?스카우트|스카우트\s?(?:대원|단원|연맹)|청소년\s?적십자|우주소년단|해양소년단|"
         r"(?-i:(?<![A-Za-z])RCY(?![A-Za-z])))",
         "청소년단체 활동명 의심 (정규교육과정 외 활동은 단체명 기재 금지)",
         "기재요령: 정규교육과정 이외의 청소년단체 활동은 단체명·특기사항 모두 기재 불가",
@@ -253,7 +253,7 @@ _PARENT = (
 )
 _OCCUPATION = (
     r"(?:한의사|치과의사|수의사|의사|약사|간호사|변호사|판사|검사|법조인|회계사|세무사|변리사|"
-    r"교수|교사|기자|경찰관|경찰|소방관|군인|장교|공무원|외교관|목사|사업가|기업가|사장|대표|임원|"
+    r"교수|교사|교장|교감|기자|경찰관|경찰|소방관|군인|장교|공무원|외교관|목사|사업가|기업가|사장|대표|임원|"
     r"연구원|엔지니어|건축가|기술자|농부|어부|자영업자|국회의원|조종사|파일럿|은행원|회사원|"
     r"작가|디자이너|요리사|셰프|프로그래머|개발자|과학자|공학자)"
 )
@@ -325,7 +325,7 @@ EXTRA_RULE_PATTERNS = [
     # d. 장학 변형: 장학 혜택·학비/등록금 지원
     (
         r"장학(?:생|금|\s*혜택|\s*증서|\s*지원)(?:을|를|으로|에|의)?\s*(?:[가-힣]{0,4}\s)?"
-        r"(?:선발|선정|수혜|받|지급|수여|혜택|대상|추천)"
+        r"(?:선발|선정|수혜|받|지급|수여|혜택|대상|추천|뽑)"
         r"|(?:학비|등록금|교육비|수업료)(?:를|을)?\s*(?:전액\s*)?(?:지원|감면|면제)(?:을|를)?\s*(?:받|대상|혜택)"
         r"|장학\s*재단",
         "장학 혜택·학비 지원 관련 표현 의심",
@@ -348,8 +348,10 @@ EXTRA_RULE_PATTERNS = [
     ),
     # d. 자격 취득 우회 서술
     (
-        r"국가(?:기술|공인|전문)?\s?자격(?:증)?|자격증(?:을|를)?\s*(?:취득|획득|따|땄|준비|보유)"
-        r"|자격(?:을|를)?\s*(?:취득|획득)",
+        # '국가 자격 제도', '자격 취득 요건'처럼 제도·요건을 다룬 서술은 제외(2026-12-07).
+        r"국가(?:기술|공인|전문)?\s?자격(?!증?\s*(?:제도|체계|요건|기준|정책|종목\s*수))(?:증)?"
+        r"|자격증(?:을|를)?\s*(?:취득|획득|따|땄|준비|보유)(?!\s*(?:요건|조건|제도|절차|기준|방법|률|비율))"
+        r"|자격(?:을|를)?\s*(?:취득|획득)(?!\s*(?:요건|조건|제도|절차|기준|방법|률|비율))",
         "자격 취득 사실 의심 (자격증 취득상황 이외 항목 기재 금지)",
         f"기재요령: 자격증 명칭·취득 사실은 해당 항목 외 기재 불가 {_B_COMMON}",
         "license",
@@ -402,7 +404,10 @@ EXTRA_RULE_PATTERNS = [
     ),
     (
         r"(?:최우수상|우수상|장려상|금상|은상|특별상|입선|인기상|봉사상|모범상|선행상|효행상|노력상|아이디어상)"
-        r"(?:을|를|으로)?\s*(?:수상|받|차지)|(?:대상|동상)(?:을)?\s*수상",
+        r"(?:을|를|으로)?\s*(?:수상|받|차지)|(?:대상|동상)(?:을)?\s*수상"
+        # '대상을 받음'(시상). '연구 대상을 받아들임' 같은 일반어 '대상'은 받아들-·받침으로 거른다.
+        r"|(?<![가-힣])(?:대상|동상)(?:을)?\s*(?:받(?!아\s?들|침|지\s*못)|차지)"
+        r"|(?<![가-힣])입상(?:함|했|하여|하였|해|한|하고|을|작|자)",
         "수상 실적 표현 의심",
         f"기재요령: 교내외 대회 수상실적은 수상경력 외 기재 불가 {_B_COMMON}",
         "competition",
@@ -433,7 +438,8 @@ EXTRA_RULE_PATTERNS = [
     # d. 해외활동 변형: 해외·외국·현지 + 체류·봉사·연수·교환, 국가명 + 봉사·연수
     (
         r"(?:해외|외국|국외)\s*(?:[가-힣]{1,4}\s)?(?:봉사|연수|캠프|홈스테이|인턴십|교환)"
-        r"|(?:해외|외국|국외)\s*(?:체류|생활|거주|탐방)|현지\s*(?:봉사|연수|체류|홈스테이)",
+        # '해외 생활·거주'는 기사·통계 주제로도 흔해 hint_outside로 내린다(2026-12-07).
+        r"|(?:해외|외국|국외)\s*(?:체류|탐방)|현지\s*(?:봉사|연수|체류|홈스테이)",
         "해외 활동 실적 의심 (표기 변형)",
         f"기재요령: 어학연수·해외봉사 등 해외 활동실적 및 관련 내용 기재 불가 {_B_COMMON}",
         "overseas",
@@ -484,7 +490,7 @@ EXTRA_RULE_PATTERNS = [
     # 호칭이 앞에 오는 어순: '아버지께서 의사이셔서', '부모님이 교사여서', '어머니가 변호사로 근무하시며'
     (
         _PARENT + r"(?:께서|가|이|는|은|도)\s*(?:[가-힣]{1,6}\s)?" + _OCCUPATION
-        + r"(?:이시|이셔|이세요|이었|였|이어서|여서|이라서|라서|이며|이고|이신|인|이다|임"
+        + r"(?:이시|이셔|이세요|이셨|셨|이었|였|이어서|여서|이라서|라서|이라|이며|이고|이신|인|이다|임"
         r"|(?:으로|로)\s*(?:일하|근무|재직|종사))",
         "부모(친인척) 직업명 의심 (사회·경제적 지위 암시)",
         f"기재요령: 부모(친인척 포함)의 직종·직업·직장·직위명 등 사회·경제적 지위 암시 기재 불가 {_B_COMMON}",
@@ -506,6 +512,7 @@ EXTRA_RULE_PATTERNS = [
         r"(?:전교|전체|학년|학급|반|교내|계열|과목)\s*(?:석차\s*)?\d+\s*등(?![급분])"
         r"|석차(?:가|는)?\s*\d+\s*(?:등|위)"
         r"|내신(?:\s*평균)?\s*\d+(?:\.\d+)?\s*등급"
+        r"|내신(?:\s*평균)?(?:이|은|는|을|를)?\s*\d(?:\.\d+)?(?![\d.]|\s*(?:학년|학기|과목|개|회|번|차|명|시간|일|주|월|년|%|점|등급))"
         r"|\d+(?:\.\d+)?\s*등급(?:\s*(?:향상|상승|하락)|(?:을|를)?\s*받|(?:으로|로)\s*(?:올|향상|상승))"
         r"|백분위(?:가|는)?\s*\d+"
         r"|(?-i:(?<![A-Za-z])(?:AP|SAT|PSAT|ACT|IB)(?![A-Za-z]))\s*(?:시험|점수|성적|\d+\s*점)",
@@ -524,6 +531,90 @@ EXTRA_RULE_PATTERNS = [
         f"기재요령: 교육관련기관 외 기관명(기구·단체·조직) 기재 불가 {_B_COMMON}",
         "institution",
     ),
+    # ── 2026-12-07 보강 (목록 끝에만 추가 — 위 인덱스 고정) ──
+    # [30] 학교명 줄임꼴: '한빛고 학생회', '2026학년도 한빛고 축제', '한빛고의 전통'.
+    # '정리하고 학생회에'처럼 연결어미 '-고'와 겹치므로 뒤 낱말을 학교 단서 명사로 좁히고,
+    # 일반어(최고·참고·광고 …)·연결어미 꼴은 _valid_school_short에서 거른다.
+    (
+        r"(?<![가-힣])[가-힣]{1,4}고"
+        r"(?=[ \t]?(?:학생회|축제|체육대회|교지|교가|교훈|동문|재학생|졸업생|학생\s?대표|학생으로|학생이었|개교)"
+        r"|(?:의|에서|에)\s)",
+        "학교 명칭 의심 (줄임꼴 'OO고' — 재학 중인 학교명 기재 금지)",
+        f"기재요령: 재학 학교명 등 특정 가능 정보 기재 불가 {_B_COMMON}",
+        "school_name",
+    ),
+    # [31] 학교명 자리표시: 'OO고 학생회장', '○○고등학교' — 실제 학교명이 들어갈 자리
+    (
+        r"(?<![A-Za-z가-힣])(?:OO|○○|◯◯|ㅇㅇ|XX|△△)\s?(?:여자고등학교|고등학교|여고|고교|고)"
+        r"(?=$|[\s,.)'\"’”]|의|에|학생|축제)",
+        "학교 명칭 자리표시('OO고') — 실제 학교명을 넣지 말고 표현 삭제",
+        f"기재요령: 재학 학교명 등 특정 가능 정보 기재 불가 {_B_COMMON}",
+        "school_name",
+    ),
+    # [32] 대기업·상호(진로 직업체험에서 흔함)
+    (
+        r"(?:현대자동차|현대차(?![가-힣])|기아자동차|삼성전자|삼성바이오로직스|셀트리온|포스코|롯데|쿠팡|"
+        r"한국전력(?:공사)?|한화(?:그룹|에어로스페이스|솔루션)|(?<![백가-힣])두산(?:그룹|에너빌리티)?(?![가-힣])"
+        r"|(?-i:(?<![A-Za-z])(?:LG|SK|KT|CJ|GS)(?![A-Za-z]))"
+        r"|엘지(?:전자|화학|사이언스파크)|에스케이(?:하이닉스|텔레콤))",
+        "기업명(상호) 의심",
+        f"기재요령: 상호명·기관명 기재 불가 {_B_COMMON}",
+        "brand",
+    ),
+    # [33] 비영리단체(NGO)·공사·사단법인
+    (
+        r"유니세프|그린피스|굿네이버스|월드비전|세이브더칠드런|국경없는\s?의사회|초록우산|해비타트|대한적십자사"
+        r"|(?-i:(?<![A-Za-z])(?:YMCA|YWCA|UNICEF)(?![A-Za-z]))"
+        r"|(?<![가-힣])(?:한국|대한)[가-힣]{1,8}공사(?![가-힣])"
+        r"|(?<![가-힣])[가-힣]{2,4}(?:도시|교통|관광|수자원|토지주택|도시개발)공사(?![가-힣])"
+        r"|사단\s?법인\s?[가-힣]{2,12}?(?=(?:에서|에|의|을|를|과|와|이|가|은|는|로|으로)?(?:$|[\s,.)]))",
+        "기관·단체명 의심 (교육관련기관 외 기관명 기재 금지)",
+        f"기재요령: 교육관련기관 외 기관명(기구·단체·조직) 기재 불가 {_B_COMMON}",
+        "institution",
+    ),
+    # [34] 기업 본사 견학: 'OO전자 본사', 'OO 본사를 방문' (앞말 일반어는 검증에서 거름)
+    (
+        r"(?<![가-힣])[가-힣]{2,8}\s?본사(?=$|[\s,.]|를|을|에|의|에서|견학|방문)",
+        "기업명(본사) 의심",
+        f"기재요령: 상호명·기관명 기재 불가 {_B_COMMON}",
+        "brand",
+    ),
+    # [35] 강사명 + 호칭 없이 '의 특강': '홍길동 작가의 특강', '김민수 박사의 강연', '김 교수님의 강의'
+    (
+        r"(?<![가-힣])[" + _SURNAMES + r"](?:[가-힣]{2}\s?|\s)(?:작가|강사|교수|박사|변호사|대표)"
+        r"(?:님의|님께서|님이|의|께서|가)\s*(?:[가-힣]{1,6}\s)?[가-힣]{0,6}?(?:특강|강연|강의|강좌)",
+        "특정 강사명 의심 (성명 + 직함 + 강연)",
+        f"기재요령: 학생이 참여한 강의의 특정 강사명 기재 불가 {_B_COMMON}",
+        "lecturer",
+    ),
+    # [36] 해외활동 조사 생략·체류: '필리핀 봉사', '캐나다에서 지내며'
+    (
+        r"(?<![가-힣])(?:필리핀|캄보디아|베트남|라오스|네팔|몽골|인도네시아|태국|캐나다|미국|영국|호주|뉴질랜드|"
+        r"일본|중국|싱가포르|동남아시아|동남아|아프리카|유럽|미얀마|인도|케냐|탄자니아)"
+        r"(?:\s?(?:해외\s?)?(?:봉사|어학연수|홈스테이)(?:활동)?(?=$|[\s,.]|를|을|에|의|로|단|팀)"
+        # '미국에서 살던 이민자'처럼 남을 꾸미는 관형형(-던)은 빼고 학생 본인 서술형만 본다.
+        r"|(?:에서|에)\s*(?:[0-9가-힣]{1,5}\s)?(?:지내(?:며|면서|다가|는\s*동안)|거주(?:하며|하면서|했(?!던)|한\s*경험)"
+        r"|체류(?:하며|하면서|했(?!던)|한\s*경험)|살(?:았(?!던)|며|면서|다가)|머물(?:며|면서|렀(?!던))))",
+        "해외 활동·체류 의심 (국가명 + 봉사·체류)",
+        f"기재요령: 어학연수·해외봉사 등 해외 활동실적 및 관련 내용 기재 불가 {_B_COMMON}",
+        "overseas",
+    ),
+    # [37] 부모 직업 변형: '어머니의 직업인 간호사', '아버지 병원에서 일손을 도움'
+    (
+        _PARENT + r"(?:의|께서)?\s*(?:직업|직종|직장)(?:은|인|이|이신|으로)\s*(?:[가-힣]{1,4}\s)?" + _OCCUPATION
+        + r"|" + _PARENT + r"\s?(?:병원|약국|한의원|치과|의원|법률\s?사무소|사무소)(?:에서|의)\s*"
+        r"(?:일손|일을|업무|일하|돕|도와|도움|보조|아르바이트|진료\s*보조)",
+        "부모(친인척) 직업·직장 의심 (사회·경제적 지위 암시)",
+        f"기재요령: 부모(친인척 포함)의 직종·직업·직장·직위명 등 사회·경제적 지위 암시 기재 불가 {_B_COMMON}",
+        "parent_status",
+    ),
+    # [38] 논문 저자 표기: '제1저자', '공저자로 참여', '교신저자'
+    (
+        r"제\s?1\s?저자|교신\s?저자|공저자(?:로|로서|으로)",
+        "논문 저자 참여 의심 (논문 실적)",
+        f"기재요령: 논문 투고/등재 사실 기재 불가 {_B_COMMON}",
+        "paper_book",
+    ),
 ]
 _BASE_PATTERNS = frozenset(p for p, *_ in RULE_PATTERNS)
 RULE_PATTERNS.extend(EXTRA_RULE_PATTERNS)
@@ -531,7 +622,8 @@ RULE_PATTERNS.extend(EXTRA_RULE_PATTERNS)
 # ── 매치 단위 검증(오탐 제거) ──
 # 시험 성적 맥락 어휘: '%' 표기는 이 어휘가 가까이 있을 때만 성적으로 본다
 # (실험 오차·농도·비율 같은 측정값 백분율은 성적이 아님).
-_SCORE_CONTEXT_RE = re.compile(r"백분위|성적|점수|등급|석차|시험|모의|학력평가|상위|원점수|표준점수")
+# '상위'는 '상위 10% 안에 드는 집중력'처럼 성적 밖에서도 흔해 맥락 어휘에서 뺀다(2026-12-07).
+_SCORE_CONTEXT_RE = re.compile(r"백분위|성적|점수|등급|석차|시험|모의|학력평가|원점수|표준점수")
 _SCORE_PATTERN = RULE_PATTERNS[0][0]
 
 # '-대'로 끝나는 일반어(대학명 줄임 아님)
@@ -574,7 +666,7 @@ def _strip_tail_particles(word: str) -> str:
     return re.sub(r"(?:으로|에서|의|에|와|과|를|을|은|는|이|가|로)$", "", word)
 
 
-_SCORE_STRONG_RE = re.compile(r"백분위|성적|점수|등급|석차|원점수|표준점수|내신")
+_SCORE_STRONG_RE = re.compile(r"백분위|성적|점수|등급|석차|원점수|표준점수|내신|상위")
 # '5점 만점'(평가 척도), '3점을 지나는'(기하의 점) 같은 성적이 아닌 '점'
 _POINT_SCALE_RE = re.compile(r"\s*만점")
 _GEOMETRY_POINT_RE = re.compile(r"\s*(?:을|를|이|에서|과|와)?\s*(?:지나|잇|이은|이어|연결|통과|찍)")
@@ -597,9 +689,103 @@ def _valid_score(text: str, m: re.Match) -> bool:
     return True
 
 
+_SCHOOL_EVENT_RE = re.compile(r"(?:체육|단합|합창|씨름|줄다리기)대회$")
+_FORMAT_FOLLOW_RE = re.compile(r"\s*(?:형식|방식|형태)")
+_WORLD_EVENT_PREV_RE = re.compile(r"(?:세계|국제|올림픽|월드컵)\s*$")
+_MEDIA_CONTEXT_RE = re.compile(r"읽|기사|인터뷰|보도|다큐|시청|영상|뉴스|책|사례")
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    s = max(text.rfind(c, 0, start) for c in ".!?\n") + 1
+    ends = [i for i in (text.find(c, end) for c in ".!?\n") if i >= 0]
+    return text[s : min(ends) if ends else len(text)]
+
+
 def _valid_competition(text: str, m: re.Match) -> bool:
+    word = m.group()
     # '기대회로'(기대 + 회로)처럼 '대회'가 낱말 경계를 걸친 경우
-    return not (m.group().endswith("기대회") and text[m.end() : m.end() + 1] == "로")
+    if word.endswith("기대회") and text[m.end() : m.end() + 1] == "로":
+        return False
+    # 체육대회·단합대회는 학교 행사(수상 실적 아님) → hint_competition으로 내림(2026-12-07)
+    if _SCHOOL_EVENT_RE.search(word):
+        return False
+    # '토론 대회 형식으로 수업' — 수업 방식 설명
+    if _FORMAT_FOLLOW_RE.match(text[m.end() : m.end() + 6]):
+        return False
+    # '세계 대회 우승 선수의 인터뷰 기사를 읽음' — 학생 참가가 아닌 읽기·보도 맥락
+    world = word.startswith(("세계", "국제", "올림픽", "월드컵")) or _WORLD_EVENT_PREV_RE.search(
+        text[max(0, m.start() - 6) : m.start()]
+    )
+    if world and _MEDIA_CONTEXT_RE.search(_sentence_around(text, m.start(), m.end())):
+        return False
+    return True
+
+
+# 모의고사 언급은 성적 어휘가 같은 문장에 있을 때만 위반(없으면 hint_mock_exam)
+_MOCK_SCORE_RE = re.compile(
+    r"성적|점수|등급|석차|백분위|원점수|표준점수|등수|순위|결과|\d+\s*(?:점|등|%)"
+)
+
+
+def _valid_mock_exam(text: str, m: re.Match) -> bool:
+    return bool(_MOCK_SCORE_RE.search(_sentence_around(text, m.start(), m.end())))
+
+
+# 학교명 줄임꼴('OO고')에서 거를 일반어와 연결어미 '-고' 꼴
+_SCHOOL_SHORT_STOP = frozenset(
+    "최고 재고 참고 광고 사고 경고 보고 원고 수고 신고 중고 창고 금고 냉장고 공고 기고 투고 노고 비고 "
+    "제고 고고 그리고 권고 예고 충고 회고 선고 부고 태고 천고 잔고 차고 산고 숙고 탈고 계고 상고 "
+    "전고 무고 삼고 적고 쓰고 묻고 듣고 받고 읽고 찾고 얻고 잡고 좋고 넣고 놓고 많고 같고 높고 "
+    "낮고 넓고 깊고 작고 크고 알고 살고 열고 걸고 들고 놀고 주고 보고 오고 가고 두고 하고 되고 "
+    "이고 있고 없고 않고 했고 됐고 였고 았고 었고 겠고 생각하고".split()
+)
+_SCHOOL_SHORT_STOP_SUFFIX = (
+    "보고", "광고", "사고", "참고", "경고", "신고", "재고", "창고", "금고", "공고", "기고", "투고",
+    "최고", "권고", "예고", "충고", "회고", "냉장고",
+)
+# '-고' 앞 글자가 이것이면 연결어미('정리하고', '만들고', '나누고') 꼴로 본다
+_CONNECTIVE_STEM_LAST = frozenset("하되있없않했됐였았었겠받듣읽찾얻잡좋넣놓쓰주보오우추두들알르치지니리으적묻많같해려켜내")
+
+
+def _valid_school_short(text: str, m: re.Match) -> bool:
+    word = m.group()
+    if word in _SCHOOL_SHORT_STOP or (len(word) > 2 and word.endswith(_SCHOOL_SHORT_STOP_SUFFIX)):
+        return False
+    return word[-2] not in _CONNECTIVE_STEM_LAST
+
+
+_GENERIC_HQ_PREFIX = frozenset(
+    "기업 회사 대기업 중소기업 그룹 지역 해당 여러 은행 방송사 신문사 언론사 게임 자동차 전자 제약 "
+    "화장품 식품 유통 항공사 통신사 건설사 출판사 협회 단체 기관 공기업 글로벌 다국적 외국계 국내 "
+    "해외 기업의 회사의 지방 서울 그".split()
+)
+
+
+def _valid_headquarters(text: str, m: re.Match) -> bool:
+    prefix = re.sub(r"\s?본사$", "", m.group())
+    return prefix not in _GENERIC_HQ_PREFIX and _strip_tail_particles(prefix) not in _GENERIC_HQ_PREFIX
+
+
+# 성씨 한 글자 + 직함('김 교수님') 꼴에서 성씨가 아닌 관형어로 읽히는 글자
+_SINGLE_SURNAME_NOT = frozenset("이전현고한모각두세그저")
+# 이름 자리 끝 글자가 조사·어미·분야 접미면 이름이 아님('이번에', '심리학', '전문가')
+_LECTURER_NAME_BAD_LAST = frozenset("은는을를의된던운할한인적에서도만로와과고며함음임됨학가자계부론사생")
+
+
+def _valid_lecturer_titled(text: str, m: re.Match) -> bool:
+    g = m.group()
+    name = re.match(r"[가-힣]+", g).group()
+    if len(name) == 1:
+        # '김 교수님의 강의' — 한 글자 성씨는 '님'이 붙을 때만, 관형어 글자는 제외
+        title = re.match(r"[가-힣]\s(?:작가|강사|교수|박사|변호사|대표)님", g)
+        return bool(title) and name not in _SINGLE_SURNAME_NOT
+    if len(name) > 3 and re.match(r"[가-힣]{3}(?:작가|강사|교수|박사|변호사|대표)", name):
+        name = name[:3]
+    return (
+        len(name) == 3
+        and name not in _LECTURER_NOT_NAME
+        and name[-1] not in _LECTURER_NAME_BAD_LAST
+    )
 
 
 # 박물관·과학관 등 앞말이 일반어(고유 기관명이 아님)
@@ -667,11 +853,17 @@ _PATTERN_VALIDATORS = {
     EXTRA_RULE_PATTERNS[15][0]: _valid_competition,
     EXTRA_RULE_PATTERNS[28][0]: _valid_score,
     EXTRA_RULE_PATTERNS[29][0]: _valid_named_place,
+    RULE_PATTERNS[3][0]: _valid_mock_exam,
+    EXTRA_RULE_PATTERNS[30][0]: _valid_school_short,
+    EXTRA_RULE_PATTERNS[34][0]: _valid_headquarters,
+    EXTRA_RULE_PATTERNS[35][0]: _valid_lecturer_titled,
 }
 assert EXTRA_RULE_PATTERNS[13][3] == "lecturer" and EXTRA_RULE_PATTERNS[14][3] == "school_name"
 assert EXTRA_RULE_PATTERNS[5][3] == "institution" and EXTRA_RULE_PATTERNS[19][3] == "parent_status"
 assert EXTRA_RULE_PATTERNS[15][3] == "competition" and EXTRA_RULE_PATTERNS[28][3] == "score"
 assert EXTRA_RULE_PATTERNS[29][3] == "institution"
+assert RULE_PATTERNS[3][3] == "mock_exam" and EXTRA_RULE_PATTERNS[30][3] == "school_name"
+assert EXTRA_RULE_PATTERNS[34][3] == "brand" and EXTRA_RULE_PATTERNS[35][3] == "lecturer"
 
 # ── 문맥 결합 규칙: 소논문 실적(연구주제·참여인원·소요시간) ──
 _SENT_RE = re.compile(r"[^.!?\n]+")
@@ -726,7 +918,9 @@ HINT_PATTERNS = [
         r"|(?:청소년|학생)\s*(?:학술|연구|탐구)\s*(?:발표회|학술제|포럼)"
         r"|[가-힣]{0,8}(?:캠프|행사|아카데미|프로그램)에\s*선발(?:되|돼|됨)"
         r"|(?<![가-힣])(?:학교|교내|지역|시|도)\s*대표\s*(?:로\s*(?:출전|참가|선발|나가)|선수|팀으로)"
-        r"|(?:정책|아이디어|작품)\s*(?:제안\s*)?(?:공모|행사)",
+        r"|(?:정책|아이디어|작품)\s*(?:제안\s*)?(?:공모|행사)"
+        # 학교 행사형 '대회'(위반 패턴 검증에서 제외됨)·골든벨은 교사 확인으로(2026-12-07)
+        r"|(?<![가-힣])(?:교내\s?)?(?:체육|단합|합창|씨름|줄다리기)\s?대회|(?<![가-힣])운동회|골든\s?벨",
         "대회 참여 암시 표현",
         "hint_competition",
         "대회(경연·선발형 행사) 여부 학교 확인 필요 — 대회면 기재 불가, 수업 연계 활동이면 표현 수정",
@@ -749,7 +943,10 @@ HINT_PATTERNS = [
         r"|(?:대학|기관|단체|재단)\s*(?:주최|주관|개설|운영|연계)의?\s*[가-힣\s]{0,8}?(?:강좌|캠프|프로그램|강의|행사|체험)"
         r"|(?:온라인|인터넷|원격)\s*(?:공개\s*)?(?:강좌|강의)(?:를|을)?\s*(?:수강|듣|들으|들은|이수|청강)"
         r"|(?:학교|교내)\s*축제|축제\s*(?:부스|기간|무대)"
-        r"|청소년\s*(?:수련관|수련원|문화의\s*집)",
+        r"|청소년\s*(?:수련관|수련원|문화의\s*집)"
+        # 대학 연구실·인턴(외부 체험), 해외 생활·거주(기사 주제와 겹쳐 위반에서 내림) — 2026-12-07
+        r"|대학(?:교)?\s*(?:연구실|실험실)|(?<![가-힣])인턴(?:십)?"
+        r"|(?:해외|외국|국외)\s*(?:생활|거주)",
         "교외·수업 외 활동 암시 표현",
         "hint_outside",
         "교외 활동·수업 외 활동 여부 학교 확인 필요 — 세특은 수업 중 관찰 내용 중심(영역 적합성)",
@@ -776,7 +973,11 @@ HINT_PATTERNS = [
     ),
     # 사교육 언급
     (
-        r"(?<![대입])학원(?!\s*(?:폭력|물))|교습소|과외\s*(?:수업|교습|선생)|(?<![가-힣])사교육(?!\s*(?:비|정책|문제|경감|시장))",
+        r"(?<![대입])학원(?!\s*(?:폭력|물))|교습소|과외\s*(?:수업|교습|선생)|(?<![가-힣])사교육(?!\s*(?:비|정책|문제|경감|시장))"
+        # 2026-12-07: 인강·과외 받음·선행 학습·입시 컨설팅·방문 학습지·개인 레슨.
+        # 맨 '학습지'는 수업 활동지(워크시트)라 구독·방문 맥락만 본다.
+        r"|(?<![가-힣])인강|과외(?:를|을)?\s*받|선행\s?학습|(?:입시|진학|대입)\s?컨설팅|컨설팅\s?(?:업체|학원)"
+        r"|(?:방문|구독)\s?학습지|학습지\s?(?:구독|선생님|교사|회사)|개인\s?레슨",
         "사교육 언급",
         "hint_private_edu",
         "사교육 언급 — 명문 금지는 없으나 교사 관찰 근거·사교육 유발 우려 학교 판단 필요",
@@ -799,6 +1000,15 @@ HINT_PATTERNS = [
         "학생의 생성형 AI 활용 서술 — 학생 실제 수행·교사 관찰 근거 확인 필요",
     ),
 ]
+HINT_PATTERNS.append(
+    # 성적 어휘 없는 모의고사 언급('모의고사 대비 학습 계획') — 위반 검증(_valid_mock_exam)에서 빠진 것
+    (
+        r"전국연합학력평가|모의고사|모의평가|학력평가",
+        "모의고사 언급(성적 표기 없음)",
+        "hint_mock_exam",
+        "모의고사 성적·결과가 드러나는지 교사 확인 — 성적·등급·석차가 있으면 기재 불가",
+    )
+)
 HINT_RULE_IDS = frozenset(r for _p, _r, r, _j in HINT_PATTERNS)
 # 힌트 → 관련 기재금지 범주(few-shot 예시 선택 가산용)
 HINT_TO_CATEGORY = {
@@ -809,6 +1019,7 @@ HINT_TO_CATEGORY = {
     "hint_certification": "certification_test",
     "hint_private_edu": "institution",
     "hint_brand": "brand",
+    "hint_mock_exam": "mock_exam",
 }
 
 # 부모 호칭이 있는 문장에서 '○○계'(직종 분야) 어휘 — 문맥 결합 힌트
@@ -946,6 +1157,28 @@ def is_hint(finding: dict) -> bool:
     return finding.get("level") == HINT_LEVEL or finding.get("rule_id") in HINT_RULE_IDS
 
 
+def _drop_contained_same_rule(findings: list[dict]) -> list[dict]:
+    """같은 rule_id의 더 긴 검출 안에 모든 위치가 들어가는 짧은 검출을 뺀다.
+
+    예: '시장 표창'(outside_award)이 잡혔으면 그 안의 '표창'(outside_award) 행은 중복이다.
+    서로 다른 rule_id(예: score의 'TOEIC 900점'과 language_test의 'TOEIC')는 그대로 둔다.
+    """
+    by_rule: dict[str, list[tuple[int, int, int]]] = {}
+    for i, f in enumerate(findings):
+        for s, e in f.get("spans") or []:
+            by_rule.setdefault(f.get("rule_id"), []).append((s, e, i))
+    out = []
+    for i, f in enumerate(findings):
+        others = [(s, e) for s, e, j in by_rule.get(f.get("rule_id"), []) if j != i]
+        spans_f = f.get("spans") or []
+        if spans_f and others and all(
+            any(os_ <= s and e <= oe and (oe - os_) > (e - s) for os_, oe in others) for s, e in spans_f
+        ):
+            continue
+        out.append(f)
+    return out
+
+
 def rule_based_filter(
     text: str, custom_words: list[str] | None = None, include_hints: bool = True
 ) -> list[dict]:
@@ -1041,6 +1274,7 @@ def rule_based_filter(
         for s, e in hits:
             spans.append((s, e))
             add(s, e, base)
+    findings = _drop_contained_same_rule(findings)
     if include_hints:
         for s, e, rid in _hint_hits(ntext, spans):
             os_, oe = to_orig(s, e)
@@ -1091,6 +1325,8 @@ ALLOWED_ENGLISH_TERMS = {
     "CEO", "PD", "UCC", "IT", "POP", "CF", "TV", "PAPS", "SNS", "PPT", "AI",
     "CD", "DVD", "GPS", "ID", "URL", "PDF", "USB", "VR", "AR", "IoT",
     "km", "cm", "mm", "kg", "cc", "ml",
+    # 2026-12-07: 과학·사회 교과에서 일반화된 약어
+    "DNA", "RNA", "pH", "LED", "MBTI", "GDP", "ESG", "STEAM", "3D",
 }
 _ALLOWED_ENGLISH_UPPER = {t.upper() for t in ALLOWED_ENGLISH_TERMS}
 
@@ -1429,6 +1665,31 @@ def _check_special_characters(text: str) -> list[str]:
 
 
 # ── 6) 한글 표기 원칙(영문 오남용) ──
+# 화학식(CO2, NaCl, H2SO4): 원소기호만으로 이뤄지고 숫자가 붙은 토큰은 영문 표기가 아니다.
+_ELEMENTS = frozenset(
+    "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Ti Cr Mn Fe Co Ni Cu Zn Br Ag Sn I Ba Pt Au "
+    "Hg Pb U".split()
+)
+_ELEMENT_SEQ_RE = re.compile(r"(?:[A-Z][a-z]?)+")
+_FORMULA_RE = re.compile(r"(?:[A-Z][a-z]?\d*)+")
+
+
+def _is_chem_formula_token(text: str, m: re.Match) -> bool:
+    token = m.group()
+    if not _ELEMENT_SEQ_RE.fullmatch(token):
+        return False
+    if not all(sym in _ELEMENTS for sym in re.findall(r"[A-Z][a-z]?", token)):
+        return False
+    # 토큰을 포함한 화학식 덩어리(앞뒤 원소기호·숫자)에 숫자가 있어야 화학식으로 본다
+    s, e = m.start(), m.end()
+    while s > 0 and (text[s - 1].isdigit() or text[s - 1].isascii() and text[s - 1].isalpha()):
+        s -= 1
+    while e < len(text) and (text[e].isdigit() or text[e].isascii() and text[e].isalpha()):
+        e += 1
+    chunk = text[s:e]
+    return bool(re.search(r"\d", chunk)) and bool(_FORMULA_RE.fullmatch(chunk.lstrip("0123456789")))
+
+
 def _check_english_usage_issues(text: str) -> _Group:
     issues: list[dict] = []
     flagged: dict[str, str] = {}
@@ -1443,6 +1704,8 @@ def _check_english_usage_issues(text: str) -> _Group:
         if key in _ALLOWED_ENGLISH_UPPER:
             continue
         if any(s <= m.start() and m.end() <= e for s, e in allowed_spans):
+            continue
+        if _is_chem_formula_token(text, m):
             continue
         flagged.setdefault(key, token)
         issues.append(

@@ -360,9 +360,15 @@ def is_common_subject(subject: str) -> bool:
 SELF_CLUB_WORD = "자율동아리"
 SCHOOL_SELF_CLUB_REASON = "본교 지침: 자율동아리는 기재하지 않음 → 해당 내용 삭제"
 SCHOOL_NEGATIVE_REASON = "본교 지침: 누가기록 근거 없는 부정적 행동특성 → 빼거나 성장 중심 표현으로"
+# 2026-12-07 오탐 정리: '불량 식품'·'불량품'(물건), '다투는 친구들을 중재'(말린 쪽),
+# '게으르지 않고'·'나태해지지 않도록'(부정 서술)은 부정적 특성이 아니다.
 NEGATIVE_TRAIT_RE = re.compile(
-    r"산만|불성실|미제출|다툼|다투|소극적|무단|태만|나태|무책임|반항|무례|폭언|게으르|"
-    r"지각(?!\s*(?:변동|판|운동|능력|심리|과정))|결석이\s*잦|불량"
+    r"(?:산만|불성실|미제출|"
+    r"(?:다툼|다투)(?![^.!?\n]{0,20}?(?:중재|말리|말려|화해))|"
+    r"소극적|무단|태만|나태|무책임|반항|무례|폭언|게으르|"
+    r"지각(?!\s*(?:변동|판|운동|능력|심리|과정))|결석이\s*잦|"
+    r"불량(?!\s*(?:식품|품|률|화소|채권|배터리|부품|제품)))"
+    r"(?![가-힣]{0,3}지\s*(?:않|말))"
 )
 
 
@@ -394,6 +400,9 @@ def format_issues(text: str) -> list[dict]:
 
 
 _OFFICER_RE = re.compile(r"부회장|부반장|회장|반장|대의원|임원")
+# 직책이 아닌 쓰임: '학생회장 선거·후보', '회장단', '총회장·대회장·전시회장'(장소) — 2026-12-07
+_OFFICER_NOT_TITLE_AFTER_RE = re.compile(r"단|\s*(?:선거|후보|선출|입후보|공약)")
+_OFFICER_VENUE_PREV = frozenset("총대람시악표주론")
 _OFFICER_SCOPE_RE = re.compile(r"(?:전교|학년|학급)\s*(?:학생회?\s*)?$")
 _TENURE_RE = re.compile(
     r"^\s*\(\s*(\d{4}\.\s?\d{2}\.\s?\d{2}\.)\s*-\s*(\d{4}\.\s?\d{2}\.\s?\d{2}\.)\s*\)"
@@ -410,6 +419,10 @@ def officer_warnings(text: str, source: str = "") -> list[str]:
     src = "".join(str(source or "").split())
     out: list[str] = []
     for m in _OFFICER_RE.finditer(text):
+        if _OFFICER_NOT_TITLE_AFTER_RE.match(text, m.end()):
+            continue
+        if m.group() == "회장" and m.start() > 0 and text[m.start() - 1] in _OFFICER_VENUE_PREV:
+            continue
         scope_ok = bool(_OFFICER_SCOPE_RE.search(text[max(0, m.start() - 8) : m.start()]))
         t = _TENURE_RE.match(text[m.end() : m.end() + 40])
         dates_ok = bool(t) and all("".join(d.split()) in src for d in t.groups())
@@ -454,6 +467,10 @@ def check_draft(
     ]
     style = [i for i in collect_style_issues(text or "") if i.get("rule_id") == "style_ending"]
     b = neis_bytes(text or "")
+    over = b > limit_bytes
+    # 자율동아리는 '공백 포함 30자 이내'(p.84) — 바이트(90)만 보면 영문·숫자가 섞인 31자 이상이 통과한다
+    if is_self_club(sec, inputs) and len(text or "") > SELF_CLUB_LIMIT_CHARS:
+        over = True
     return {
         "findings": findings,
         "style_endings": style,
@@ -464,7 +481,7 @@ def check_draft(
         "bytes": b,
         "limit_chars": limit_chars,
         "limit_bytes": limit_bytes,
-        "over_limit": b > limit_bytes,
+        "over_limit": over,
     }
 
 

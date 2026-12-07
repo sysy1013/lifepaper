@@ -11,6 +11,7 @@ AI(Gemini)는 바이트를 직접 세지 못하고 글자 수도 정확히 지�
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Callable
 
 from core.rules import neis_bytes
@@ -37,7 +38,11 @@ _CLAUSE_END = re.compile(r",(?=\s)")
 
 
 def measure(text: str, unit: str) -> int:
-    """unit 기준 분량. chars=공백 포함 글자 수, bytes=NEIS 바이트(한글 3B)."""
+    """unit 기준 분량. chars=공백 포함 글자 수, bytes=NEIS 바이트(한글 3B).
+
+    조합형(NFD) 한글이 자모 수만큼 과대 계산되지 않도록 완성형(NFC)으로 맞춰 잰다.
+    """
+    text = unicodedata.normalize("NFC", text or "")
     return neis_bytes(text) if unit == UNIT_BYTES else len(text)
 
 
