@@ -95,7 +95,110 @@ def _result(text, ok, unit, tries, note, trimmed=False) -> dict:
         "tries": tries,
         "note": note,
         "trimmed": trimmed,
+        "rejected": [],
+        "short": False,
     }
+
+
+ACTION_EXPAND = "expand"
+ACTION_SHRINK = "shrink"
+ACTION_OK = "ok"
+
+
+def length_action(current: int, target: int, tolerance: float = DEFAULT_TOLERANCE) -> str:
+    """분량 조절 버튼 종류. 목표의 (1-tolerance) 미만=늘리기, 목표 초과=줄이기, 그 사이=ok."""
+    target = int(target or 0)
+    if target <= 0:
+        return ACTION_OK
+    if current > target:
+        return ACTION_SHRINK
+    if current < int(target * (1 - tolerance)):
+        return ACTION_EXPAND
+    return ACTION_OK
+
+
+def length_header(current: int, target: int, unit: str) -> str:
+    """'📏 분량 — 현재 380자 / 목표 500자 (76%)' 한 줄."""
+    u = unit_label(unit)
+    pct = round(current * 100 / target) if target else 0
+    return f"📏 분량 — 현재 {current:,}{u} / 목표 {int(target):,}{u} ({pct}%)"
+
+
+def short_input_tip(final: int, unit: str) -> str:
+    """늘리기가 목표에 못 미쳤을 때 교사에게 보여 줄 안내(쉬운 말, 용어 없음)."""
+    return (
+        f"입력 자료가 적어 {final:,}{unit_label(unit)}까지 늘렸어요. "
+        "이런 내용을 적으면 더 길어져요: 탐구 과정·결과 / 만든 결과물 / 선생님이 본 장면 / "
+        "이후 활동 — 입력칸에 더 적은 뒤 다시 만들어 주세요."
+    )
+
+
+# 자동 늘리기: 입력 자료가 초안보다 짧거나 목표의 절반도 안 되면 늘릴 근거가 부족하다고 본다.
+AUTO_EXPAND_SOURCE_RATIO = 0.5
+
+
+def source_rich_enough(text: str, source: str | None, target: int, unit: str) -> bool:
+    """입력 자료(source)가 초안을 더 늘릴 만큼 있어 보이는지(공백 제외 분량으로 비교).
+
+    - 입력이 초안보다 길어야 하고(초안이 입력을 거의 다 옮겼으면 늘릴 거리가 없음)
+    - 목표의 AUTO_EXPAND_SOURCE_RATIO 이상이어야 한다.
+    """
+    src = re.sub(r"\s", "", source or "")
+    if not src:
+        return False
+    body = re.sub(r"\s", "", text or "")
+    s = measure(src, unit)
+    return s > measure(body, unit) and s >= int(target) * AUTO_EXPAND_SOURCE_RATIO
+
+
+def auto_expand(
+    text: str,
+    target: int,
+    unit: str,
+    adjust_fn: Callable[[str, int], str],
+    *,
+    source: str | None,
+    reject_fn: Callable[[str], str] | None = None,
+    enabled: bool = True,
+    max_tries: int = 3,
+    tolerance: float = DEFAULT_TOLERANCE,
+) -> dict:
+    """생성 직후 자동 분량 보정(늘리기만). 실패·가드 탈락·조건 불충족이면 원문을 그대로 둔다.
+
+    반환: {text, applied, reason, final, tries}
+      reason: off / empty / not_short / thin_source / rejected / no_gain / error / ""(적용)
+    호출은 adjust_to_target과 같은 상한(max_tries)을 쓴다 — 목표 범위에 들면 1회로 끝난다.
+    """
+    base = {"text": text, "applied": False, "final": measure(text, unit), "tries": 0}
+    if not enabled:
+        return {**base, "reason": "off"}
+    if not (text or "").strip() or int(target or 0) <= 0:
+        return {**base, "reason": "empty"}
+    if length_action(measure(text, unit), target, tolerance) != ACTION_EXPAND:
+        return {**base, "reason": "not_short"}
+    if not source_rich_enough(text, source, target, unit):
+        return {**base, "reason": "thin_source"}
+    try:
+        res = adjust_to_target(
+            text, target, unit, adjust_fn,
+            max_tries=max_tries, tolerance=tolerance, reject_fn=reject_fn,
+        )
+    except Exception:
+        return {**base, "reason": "error"}
+    out = (res.get("text") or "").strip()
+    if res.get("rejected") and out == text.strip():
+        return {**base, "tries": res["tries"], "reason": "rejected"}
+    if not out or measure(out, unit) <= measure(text, unit) or measure(out, unit) > int(target):
+        return {**base, "tries": res["tries"], "reason": "no_gain"}
+    return {
+        "text": out, "applied": True, "final": measure(out, unit),
+        "tries": res["tries"], "reason": "",
+    }
+
+
+def auto_expand_note(final: int, unit: str) -> str:
+    """자동 보정이 일어났을 때 결과 위 한 줄."""
+    return f"입력 내용 안에서 분량을 {final:,}{unit_label(unit)}로 보강했어요"
 
 
 def adjust_to_target(
@@ -105,6 +208,7 @@ def adjust_to_target(
     adjust_fn: Callable[[str, int], str],
     max_tries: int = 3,
     tolerance: float = DEFAULT_TOLERANCE,
+    reject_fn: Callable[[str], str] | None = None,
 ) -> dict:
     """text를 unit 기준 target(상한)에 맞춘다.
 
@@ -112,8 +216,11 @@ def adjust_to_target(
     여기서는 항상 실제(복원된) 본문으로 분량을 잰다. 첫 호출이 실패하면 예외를 그대로 올리고,
     이후 재시도가 실패하면 그때까지의 최선 결과를 쓴다.
 
-    반환: {text, ok, final_len, final_bytes, final, unit, tries, note, trimmed}
-    ok = 목표×(1-tolerance) ≤ 결과 ≤ 목표.
+    reject_fn(결과) -> 탈락 사유(빈 문자열이면 통과). 입력에 없던 수식어·숫자·성과처럼
+    지어낸 흔적이 있는 AI 결과를 후보에서 뺀다(로컬 판정, 호출 횟수는 그대로).
+
+    반환: {text, ok, final_len, final_bytes, final, unit, tries, note, trimmed, rejected, short}
+    ok = 목표×(1-tolerance) ≤ 결과 ≤ 목표. short = 늘리기였는데 하한에 못 미침.
     """
     target = int(target)
     if target <= 0:
@@ -128,6 +235,8 @@ def adjust_to_target(
 
     if in_band(text):
         return _result(text, True, unit, 0, "이미 목표 범위입니다.")
+    expanding = measure(text, unit) < lower
+    rejected: list[str] = []
 
     # 첫 요청 글자 수: 현재 본문의 글자당 단위 비율로 환산
     cur = text
@@ -147,9 +256,13 @@ def adjust_to_target(
         tries += 1
         if not res:
             continue
-        candidates.append(res)
-        if in_band(res):
-            return _result(res, True, unit, tries, "")
+        why = reject_fn(res) if reject_fn else ""
+        if why:
+            rejected.append(why)
+        else:
+            candidates.append(res)
+            if in_band(res):
+                return {**_result(res, True, unit, tries, ""), "rejected": rejected}
         # 실제 결과에서 비율·모델 경향을 다시 구해 요청 글자 수를 고친다.
         ratio = len(res) / max(measure(res, unit), 1)
         bias = len(res) / max(ask, 1)  # 요청 대비 실제 글자 수
@@ -159,6 +272,18 @@ def adjust_to_target(
             new_ask = ask - 1 if measure(res, unit) > target else ask + 1
         ask = new_ask
 
+    if not candidates and rejected:
+        # 모든 결과가 가드에서 탈락: 넘치는 원문은 로컬로 덜어내고, 아니면 원문 유지.
+        guard_note = "입력에 없던 표현이 섞여 AI 결과를 쓰지 않았습니다"
+        if measure(text, unit) > target:
+            t, how = trim_to_limit(text, target, unit)
+            if t:
+                res = _result(
+                    t, in_band(t), unit, tries, f"{guard_note} — 원문에서 {how}", True
+                )
+                return {**res, "rejected": rejected}
+        res = _result(text, False, unit, tries, f"{guard_note} — 원문을 유지했습니다.")
+        return {**res, "rejected": rejected, "short": expanding}
     if not candidates:
         return _result(text, False, unit, tries, "AI가 빈 결과를 돌려주어 원문을 유지했습니다.")
 
@@ -176,19 +301,26 @@ def adjust_to_target(
         return _result(
             best, False, unit, tries, "목표에 맞추지 못했습니다 — 직접 줄여 주세요."
         )
+    if expanding:
+        # 늘리기인데 원문보다 짧아진 후보는 고르지 않는다(원문이 더 나음).
+        cur = measure(text, unit)
+        feasible.append((cur, 1, text, ""))
     size, untrimmed, best, how = max(feasible, key=lambda x: (x[0], x[1]))
     trimmed = not untrimmed
     ok = size >= lower
     notes = []
     if trimmed:
         notes.append(f"AI 결과가 상한을 넘어 로컬에서 {how}")
+    if rejected:
+        notes.append(f"입력에 없던 표현이 섞인 결과 {len(rejected)}개는 쓰지 않았습니다")
     if not ok:
         notes.append(
             "목표보다 짧습니다 — 사실을 지어내지 않고 늘릴 수 있는 한계일 수 있어 그대로 두었습니다."
             if measure(text, unit) < target
             else "목표보다 많이 짧아졌습니다 — 결과를 확인해 주세요."
         )
-    return _result(best, ok, unit, tries, " / ".join(notes), trimmed)
+    res = _result(best, ok, unit, tries, " / ".join(notes), trimmed)
+    return {**res, "rejected": rejected, "short": expanding and not ok}
 
 
 def summary_line(target: int, res: dict) -> str:

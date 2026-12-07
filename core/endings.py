@@ -320,6 +320,34 @@ def validate_polish(
     return out
 
 
+def length_guard_reason(
+    before: str, after: str, source: str | None = None, custom_words=None
+) -> str:
+    """분량 조절(특히 늘리기) 결과가 원문·입력 자료 밖 내용을 지어냈는지 로컬로 본다.
+
+    다음 중 하나라도 있으면 사유 문자열, 없으면 "":
+      - 원문·입력에 없던 평가 부사·정도 수식어(ungrounded_modifiers)
+      - 원문·입력에 없던 숫자, 성과·외부 인정 표현(fact_token_problems — 빠진 토큰은 줄이기라 허용)
+      - 원문에 없던 기재 금지 의심 표현
+    source는 로컬 판정에만 쓴다(전송 없음).
+    """
+    after = (after or "").strip()
+    if not after:
+        return ""
+    ref = (before or "") + "\n" + (source or "")
+    probs: list[str] = []
+    mods = ungrounded_modifiers(after, ref)
+    if mods:
+        probs.append("입력에 없던 수식어: " + ", ".join(f"「{w}」" for w in mods[:5]))
+    probs += [
+        p for p in fact_token_problems(ref, after) if not p.startswith("원문의 숫자·고유 표현이 빠짐")
+    ]
+    new_words = sorted(_violation_words(after, custom_words) - _violation_words(before, custom_words))
+    if new_words:
+        probs.append("기재 금지 의심 표현이 생김: " + ", ".join(f"「{w}」" for w in new_words[:5]))
+    return " / ".join(probs)
+
+
 def needs_polish(text: str, min_score: int = 30, source: str | None = None) -> bool:
     """자동 다듬기 대상: '같은 어미 반복'·역량형/요약형 맺음이 있거나, AI 티 점수가 min_score
     이상이거나, 입력 자료(source)에 없는 평가 부사·수식어가 있음."""

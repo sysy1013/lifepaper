@@ -103,7 +103,7 @@ def test_single_adjust_bytes_never_exceeds_limit(make_app, monkeypatch):
         assert at.number_input(key="len_b_draft").value == 1500
         assert not any(r.key == "unit_draft" for r in at.radio)
         _ack_all(at)
-        _btn(at, "목표 분량에 맞게").click().run()
+        _btn(at, "목표 분량으로 줄이기").click().run()  # 초과 → 줄이기 버튼만 보임(라벨 변경)
 
     _run(at, go)
     assert not at.exception
@@ -147,7 +147,7 @@ def test_single_adjust_error_is_shown(make_app, monkeypatch):
         at.session_state["draft_text"] = LONG
         at.run()
         _ack_all(at)
-        _btn(at, "목표 분량에 맞게").click().run()
+        _btn(at, "목표 분량으로 줄이기").click().run()  # 초과 → 줄이기 버튼만 보임(라벨 변경)
 
     _run(at, go)
     assert not at.exception

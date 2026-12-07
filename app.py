@@ -230,12 +230,20 @@ from core.parsing import (
     unique_names,
 )
 from core.length import (
+    ACTION_EXPAND,
+    ACTION_OK,
     UNIT_BYTES,
     UNIT_CHARS,
     adjust_to_target,
+    auto_expand,
+    auto_expand_note,
+    length_action,
+    length_header,
+    short_input_tip,
     summary_line,
     unit_label,
 )
+from core.endings import length_guard_reason
 from core.ocr import (
     ALLOWED_EXTENSIONS,
     UNCERTAIN_MARK,
@@ -500,7 +508,13 @@ RECHECK_LABEL = "🔁 수정본도 한 번 더 검사"
 SUMMARIZE_LABEL = "📝 활동 요약 만들기"
 TRANSCRIBE_LABEL = "🔎 이미지 글자를 텍스트로 옮기기"
 VERIFY_LABEL = "🧐 원본과 다시 맞춰 보기 (선택 — 이미지와 읽어 낸 글 차이 찾기)"
-LENGTH_FIT_LABEL = "✂️ 목표 분량에 맞게 줄이기·늘리기"
+LENGTH_FIT_LABEL = "📏 분량 맞추기(늘리기·줄이기)"
+# 결과 화면 분량 버튼 — 현재 분량에 따라 하나만 보인다(core.length.length_action).
+LENGTH_EXPAND_LABEL = "📏 목표 분량까지 늘리기"
+LENGTH_SHRINK_LABEL = "✂️ 목표 분량으로 줄이기"
+AUTO_EXPAND_LABEL = "📏 분량 자동 보정 (짧으면 입력 내용 안에서 한 번 늘리기)"
+AUTO_EXPAND_KEY = "auto_expand"
+DRAFT_EXPAND_NOTE_KEY = "draft_expand_note"
 BATCH_POST_TITLE = "반 전체 한 번에 다듬기"
 POLISH_TOGGLE_LABEL = "✍️ 문장 다듬기 — 같은 어미·상투 표현 줄이기 (AI 호출 1회 추가)"
 NO_FINDINGS_MESSAGE = (
@@ -1663,6 +1677,51 @@ def editable_text(state_key: str, edit_key: str, label: str, height: int = 250) 
     return current
 
 
+def length_guard(original: str, source: str | None, words=None):
+    """adjust_to_target reject_fn: 원문·입력 자료 밖 수식어·숫자·성과·금지 표현이 생긴 결과를 뺀다.
+
+    source(입력 원문)는 이 컴퓨터에서 비교에만 쓴다(전송·프롬프트 변경 없음).
+    """
+    words = list(words if words is not None else (globals().get("custom_words") or []))
+
+    def reject(after: str) -> str:
+        return length_guard_reason(original, after, source, words)
+
+    return reject
+
+
+def auto_expand_draft(
+    text: str,
+    *,
+    key: str,
+    bmap: list[tuple[str, str]],
+    source: str | None,
+    target_chars: int,
+    by_bytes: bool,
+    enabled: bool,
+    words=None,
+    guide_mode: str | None = None,
+) -> dict:
+    """생성 직후 자동 분량 보정(초안 생성 한 번 누름에 포함). 작업 스레드에서도 부를 수 있다.
+
+    목표(글자 수, 바이트 기준이면 ×3)의 92% 미만이고 입력 자료가 넉넉할 때만 늘리고,
+    가드(length_guard)를 통과한 결과만 쓴다. 실패하면 원문 그대로. 반환: auto_expand 결과 + note.
+    """
+    unit = UNIT_BYTES if by_bytes else UNIT_CHARS
+    target = int(target_chars or 0) * (3 if by_bytes else 1)
+    res = auto_expand(
+        text,
+        target,
+        unit,
+        _length_adjust_fn(key, bmap, guide_mode),
+        source=source,
+        reject_fn=length_guard(text, source, words),
+        enabled=bool(enabled) and bool((key or "").strip()),
+    )
+    res["note"] = auto_expand_note(res["final"], unit) if res["applied"] else ""
+    return res
+
+
 def render_length_adjuster(
     state_key: str,
     api_key: str,
@@ -1671,11 +1730,14 @@ def render_length_adjuster(
     widget_key: str,
     clear_keys: tuple[str, ...] = (),
     guide_mode: str | None = None,
+    source: str | None = None,
 ) -> None:
     """세션 상태 state_key 본문의 분량을 화면 맨 위 '분량 기준'(글자/NEIS 바이트)에 맞춰 조절한다.
 
     목표 기본값 = default_len(항목 제한 글자 수, 바이트 기준이면 ×3). 결과는 실제 글자 수·바이트를
     재어 확인하고(core.length.adjust_to_target), 넘치면 재시도 후 문장 경계에서 다듬는다.
+    현재 분량에 따라 버튼은 하나만 보인다: 목표의 92% 미만=늘리기(강조), 목표 초과=줄이기.
+    source: 입력 원문(수행평가·메모·자기평가서 등) — 결과가 입력 밖 표현을 지어냈는지 로컬 판정용.
     """
     text = st.session_state.get(state_key, "")
     if not text:
@@ -1685,7 +1747,7 @@ def render_length_adjuster(
     by_bytes = sidebar_uses_bytes()
     unit = UNIT_BYTES if by_bytes else UNIT_CHARS
 
-    render_sub("분량 조절 (줄이기·늘리기)")
+    head = st.container()  # 제목(현재/목표 %)은 목표 입력값을 읽은 뒤 채운다
     c1, c2 = st.columns([2, 1], vertical_alignment="bottom")
     base = int(default_len or 0)
     # 항목 한도가 UI 기본 하한보다 작으면(자율동아리 30자 = 90B) 하한을 한도로 낮춘다
@@ -1693,16 +1755,19 @@ def render_length_adjuster(
     bounds = adjust_input_bounds(base, cur_bytes if by_bytes else cur_chars, by_bytes)
     if by_bytes:
         target = _synced_number_input(
-            c1, "목표 바이트 (이 값을 넘지 않게)", f"len_b_{widget_key}", bounds["default"],
+            c1, "최대 분량(상한) — 바이트", f"len_b_{widget_key}", bounds["default"],
             min_value=bounds["min_value"], max_value=bounds["max_value"],
             step=3 if bounds["min_value"] < 300 else 30,
         )
     else:
         target = _synced_number_input(
-            c1, "목표 글자 수 (공백 포함, 이 값을 넘지 않게)", f"len_{widget_key}", bounds["default"],
+            c1, "최대 분량(상한) — 글자 수(공백 포함)", f"len_{widget_key}", bounds["default"],
             min_value=bounds["min_value"], max_value=bounds["max_value"],
             step=1 if bounds["min_value"] < 100 else 10,
         )
+    cur = cur_bytes if by_bytes else cur_chars
+    action = length_action(cur, int(target))
+    render_sub(length_header(cur, int(target), unit), container=head)
     basis = "NEIS 바이트(한글 3B)" if by_bytes else "글자 수(공백 포함)"
     base_txt = (
         f"항목 제한 {base:,}자" + (f" = {base * 3:,}B" if by_bytes else "")
@@ -1716,19 +1781,30 @@ def render_length_adjuster(
 
     gate_ok = render_risk_gate([text], f"risk_ack_len_{widget_key}", mask_map)
     result_key = f"lenadj_res_{widget_key}"
-    if c2.button(
-        LENGTH_FIT_LABEL,
-        key=f"adj_{widget_key}",
-        width="stretch",
-        disabled=not gate_ok,
-    ):
+    clicked = False
+    if action == ACTION_OK:
+        c2.caption("✅ 목표 분량에 맞아요")
+    else:
+        expand = action == ACTION_EXPAND
+        clicked = c2.button(
+            LENGTH_EXPAND_LABEL if expand else LENGTH_SHRINK_LABEL,
+            key=f"adj_{widget_key}",
+            type="primary" if expand else "secondary",
+            width="stretch",
+            disabled=not gate_ok,
+        )
+    if clicked:
         if not api_key.strip():
             st.warning(f"⚠️ {AI_OFF_MESSAGE}")
         else:
-            with st.spinner(f"분량 조절 중… ({AI_MODEL})"):
+            with st.spinner("분량 맞추는 중…"):
                 try:
                     res = adjust_to_target(
-                        text, int(target), unit, _length_adjust_fn(api_key, mask_map, guide_mode)
+                        text,
+                        int(target),
+                        unit,
+                        _length_adjust_fn(api_key, mask_map, guide_mode),
+                        reject_fn=length_guard(text, source),
                     )
                     note_ai_ok()
                     if res["text"] != text:
@@ -1740,8 +1816,12 @@ def render_length_adjuster(
                         "line": summary_line(int(target), res),
                         "ok": res["ok"],
                         "text": res["text"],
+                        "short": bool(res.get("short")),
+                        "final": res["final"],
+                        "unit": unit,
                     }
                     record_history(f"분량 맞추기: {summary_line(int(target), res)}", "")
+                    # 다시 그리면 아래 AI 티 점검·금지 표현 검사도 새 본문으로 다시 계산된다.
                     st.rerun()
                 except Exception as e:
                     st.error(f"❌ 분량 조절 실패: {safe_error(e)}")
@@ -1750,19 +1830,13 @@ def render_length_adjuster(
     last = st.session_state.get(result_key)
     if last and last.get("text") == text:
         (st.success if last["ok"] else st.warning)(f"📏 {last['line']}")
+        if last.get("short"):
+            st.info(f"💡 {short_input_tip(int(last.get('final') or 0), last.get('unit') or unit)}")
 
-    if by_bytes:
-        st.caption(
-            f"현재 **{cur_bytes:,} byte** ({cur_chars:,}자) → 목표 {int(target):,} byte 이하. "
-            "결과 바이트를 실제로 재어 넘치면 다시 맞추고, 그래도 넘치면 뒷문장을 덜어냅니다 "
-            "(사실 추가 없음 · ↩️ 되돌리기 가능)."
-        )
-    else:
-        st.caption(
-            f"현재 **{cur_chars:,}자** ({cur_bytes:,} byte) → 목표 {int(target):,}자 이하. "
-            "결과 글자 수를 실제로 재어 넘치면 다시 맞추고, 그래도 넘치면 뒷문장을 덜어냅니다 "
-            "(사실 추가 없음 · ↩️ 되돌리기 가능)."
-        )
+    st.caption(
+        "결과 분량을 실제로 재어 최대 분량을 넘지 않게 맞춥니다. "
+        "입력에 없던 내용이 섞인 결과는 쓰지 않습니다(↩️ 되돌리기 가능)."
+    )
 
 
 # ──────────────────────────────────────────────
@@ -2988,6 +3062,7 @@ def _apply_workfile(snap: dict) -> None:
         "quality_draft", "proofread_draft",
         "draft_polish_note", "draft_manual_polish_note", "batch_drafts", "batch_drafts_ctx",
         "lenfit_prev_batch_drafts", "lenfit_res_batch_drafts", ALT_STORE_KEY,
+        DRAFT_EXPAND_NOTE_KEY,
     ):
         ss.pop(k, None)
     clear_undo(ss, "draft_text")
@@ -3342,6 +3417,14 @@ with st.sidebar:
             help="초안을 만든 뒤 같은 어미 반복·상투 표현이 많으면 AI가 사실은 그대로 두고 문장만 한 번 더 "
             "다듬습니다. 숫자·고유 표현·분량·한도·개조식 종결·기재 금지 검사를 통과할 때만 바꾸고, "
             "통과하지 못하면 원래 초안을 그대로 둡니다. " + POLISH_POLICY_NOTE,
+        )
+        auto_expand_on = st.checkbox(
+            AUTO_EXPAND_LABEL,
+            value=True,
+            key=AUTO_EXPAND_KEY,
+            help="만든 초안이 목표 분량보다 많이 짧고 입력 자료가 넉넉하면, 입력 내용 안에서만 한 번 "
+            "늘립니다. 입력에 없던 표현이 섞이면 원래 초안을 그대로 둡니다. 초안마다 AI 호출이 "
+            "1~3회 늘 수 있습니다.",
         )
 
         custom_words_raw = normalize_input(st.text_area(
@@ -4439,7 +4522,8 @@ def render_activity_draft(sec_key: str) -> None:
     adj_map, adj_auto = masked_ctx([draft, major] + ctx_vals)
     # 한도가 작은 항목(자율동아리 30자)도 조절 입력 하한을 한도로 낮춰 쓸 수 있다(adjust_input_bounds).
     render_length_adjuster(
-        text_key, api_key, adj_map, lim, f"act_sec_{sec.key}", guide_mode=sec_mode
+        text_key, api_key, adj_map, lim, f"act_sec_{sec.key}", guide_mode=sec_mode,
+        source="\n".join(ctx_vals),
     )
 
     # NEIS 입력 전 마지막 확인은 다운로드 버튼 바로 위에 둔다.
@@ -4457,7 +4541,10 @@ def render_activity_draft(sec_key: str) -> None:
     feedback = normalize_input(st.text_area(
         "초안에서 고치고 싶은 점을 적어주세요.",
         height=90,
-        placeholder="예) 역할 변화가 드러나게 / 행사명 나열을 줄이고 관찰 장면 중심으로",
+        placeholder=(
+            "예) 역할 변화가 드러나게 / 행사명 나열을 줄이고 관찰 장면 중심으로\n"
+            "※ 분량은 위 📏 분량에서 조절하세요"
+        ),
         key=f"act_sec_feedback_{sec.key}",
         max_chars=MAX_TEXT_CHARS,
     ))
@@ -4791,6 +4878,11 @@ def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
     key_ = api_key
     words_ = custom_words
     guide_on_ = _guide_on_now()
+    # 자동 분량 보정: 단일 생성과 같은 규칙(메인 스레드에서 설정을 읽어 둔다).
+    expand_on_ = bool(ctx.get("auto_expand", st.session_state.get(AUTO_EXPAND_KEY, True)))
+    by_bytes_ = sidebar_uses_bytes()
+    tl_ = int(ctx.get("target_len") or 500)
+    expand_target_ = min(tl_, limit) if limit else tl_
 
     def job(idx: int) -> dict:
         stem, eval_text, err, row_major = inputs[idx]
@@ -4848,7 +4940,24 @@ def make_batch_draft_job(ctx: dict, bmap: list[tuple[str, str]]):
                 enabled=bool(ctx.get("auto_polish", True)),
                 guide_mode=schoolguide.mode_for_category(category),
             )
-            return {**base, "draft": pol["text"], "polish_note": pol["note"], "error": ""}
+            # 짧으면 입력 내용 안에서 한 번 늘리기(가드 통과분만, 실패하면 그대로)
+            exp = auto_expand_draft(
+                pol["text"],
+                key=key_,
+                bmap=bmap,
+                source="\n".join(
+                    t for t in (ctx.get("performance") or "", eval_text, note) if t
+                ),
+                target_chars=expand_target_,
+                by_bytes=by_bytes_,
+                enabled=expand_on_,
+                words=words_,
+                guide_mode=schoolguide.mode_for_category(category),
+            )
+            out = {**base, "draft": exp["text"], "polish_note": pol["note"], "error": ""}
+            if exp["applied"]:
+                out["expand_note"] = exp["note"]
+            return out
         except Exception as e:
             return {**base, "draft": "", "error": safe_error(e)}
 
@@ -6490,7 +6599,7 @@ else:
     # 학교 프리셋에 목표 분량이 있으면 그것을, 없으면 항목 제한을 기본값으로 쓴다.
     default_len = current_preset().get("target_len") or (neis_limit if neis_limit else 500)
     target_len = st.slider(
-        "목표 분량 (공백 포함 글자 수)",
+        "최대 분량(상한, 공백 포함 글자 수) — 입력이 적으면 이보다 짧게 나옵니다",
         min_value=200,
         max_value=1500,
         value=min(max(default_len, 200), 1500),
@@ -6693,6 +6802,7 @@ else:
                 "category": draft_category,
                 "limit": neis_limit,
                 "auto_polish": bool(auto_polish),
+                "auto_expand": bool(st.session_state.get(AUTO_EXPAND_KEY, True)),
                 "eval_cols": (
                     {
                         "sig": _df_sig(eval_df),
@@ -6742,9 +6852,18 @@ else:
                 "previous_year": masked_prev,
             }
             _s_guide_on = _guide_on_now()
+            # 자동 분량 보정 설정은 메인 스레드에서 읽어 둔다(작업 스레드는 세션 상태를 읽지 않음).
+            _s_expand_on = bool(st.session_state.get(AUTO_EXPAND_KEY, True))
+            _s_by_bytes = sidebar_uses_bytes()
+            _s_expand_target = min(target_len, neis_limit) if neis_limit else target_len
+            _s_source = "\n".join(
+                t for t in (performance_text, single_eval_text, observations_text) if t
+            )
 
-            def _single_draft_job(_idx: int = 0) -> tuple[str, str, str]:
-                """(복원된 초안, 오류, 자동 다듬기 안내). 다듬기는 같은 스레드에서 실행."""
+            def _single_draft_job(_idx: int = 0) -> tuple[str, str, str, dict]:
+                """(복원된 초안, 오류, 자동 다듬기 안내, 자동 분량 보정 결과).
+
+                생성 → 자동 다듬기 → (짧으면) 자동 늘리기를 같은 스레드에서 이어서 한다."""
                 try:
                     gen_text = generate_draft_with_gemini(
                         masked_subject,
@@ -6771,7 +6890,7 @@ else:
                         guide_on=_s_guide_on,
                     )
                 except Exception as e:
-                    return ("", safe_error(e), "")
+                    return ("", safe_error(e), "", {})
                 pol = auto_polish_text(
                     gen_real,
                     api_key,
@@ -6781,16 +6900,32 @@ else:
                     enabled=auto_polish,
                     guide_mode=schoolguide.mode_for_category(draft_category),
                 )
-                return (pol["text"], "", pol["note"])
+                exp = auto_expand_draft(
+                    pol["text"],
+                    key=api_key,
+                    bmap=sdraft_map,
+                    source=_s_source,
+                    target_chars=_s_expand_target,
+                    by_bytes=_s_by_bytes,
+                    enabled=_s_expand_on,
+                    words=custom_words,
+                    guide_mode=schoolguide.mode_for_category(draft_category),
+                )
+                info = {"before": pol["text"], "note": exp["note"]} if exp["applied"] else {}
+                return (exp["text"], "", pol["note"], info)
 
             st.session_state.pop("draft_polish_note", None)
             st.session_state.pop("draft_manual_polish_note", None)
+            st.session_state.pop(DRAFT_EXPAND_NOTE_KEY, None)
             if dual_draft:
                 # ── 2버전 동시 생성 ──
                 outs = run_parallel(2, _single_draft_job, "2버전 생성 중…")
-                variants = [d for d, _, _ in outs]
-                errors = [err for _, err, _ in outs if err]
-                st.session_state["draft_variant_notes"] = [n for _, _, n in outs]
+                variants = [d for d, _, _, _ in outs]
+                errors = [err for _, err, _, _ in outs if err]
+                st.session_state["draft_variant_notes"] = [
+                    " · ".join(x for x in (n, (info or {}).get("note", "")) if x)
+                    for _, _, n, info in outs
+                ]
                 if any(not v.strip() for v in variants):
                     st.error(
                         "❌ 2버전 생성 실패: " + "; ".join(errors)
@@ -6809,7 +6944,7 @@ else:
                         push_undo("draft_text", prev_draft)
             else:
                 with st.spinner(f"세특 초안 생성 중… ({AI_MODEL})"):
-                    draft, err, pnote = _single_draft_job()
+                    draft, err, pnote, exp_info = _single_draft_job()
                     if err:
                         st.error(f"❌ AI 응답을 받지 못했어요. 잠시 후 다시 눌러 주세요. (사유: {err})")
                         if prev_draft:  # 실패하면 이전 초안을 지우지 않는다
@@ -6820,6 +6955,13 @@ else:
                             and prev_draft
                         ):
                             push_undo("draft_text", prev_draft)
+                        if exp_info:
+                            # 자동 분량 보정 전 초안을 되돌리기에 넣어 한 번에 되돌릴 수 있게 한다.
+                            push_undo("draft_text", exp_info["before"])
+                            st.session_state[DRAFT_EXPAND_NOTE_KEY] = {
+                                "text": draft,
+                                "note": exp_info["note"],
+                            }
                         st.session_state["draft_text"] = draft
                         st.session_state["draft_polish_note"] = pnote
                         record_history(
@@ -6863,6 +7005,9 @@ else:
         render_step(draft_step, "생성된 세특 초안")
         render_guide_applied()
         st.caption(f"🧑‍🏫 {AI_DRAFT_NOTICE}")
+        _exp = st.session_state.get(DRAFT_EXPAND_NOTE_KEY) or {}
+        if _exp.get("note") and _exp.get("text") == draft:
+            st.info(f"📏 {_exp['note']} · 원래대로 하려면 아래 ↩️ 되돌리기")
 
         # key 있는 편집칸: 교사가 고친 내용이 분량·점검·다운로드·재생성에 반영된다.
         draft = editable_text("draft_text", "draft_edit", DRAFT_EDIT_LABEL, 280)
@@ -6894,6 +7039,9 @@ else:
             min(target_len, neis_limit) if neis_limit else target_len,
             "draft",
             clear_keys=("quality_draft", "proofread_draft"),
+            source="\n".join(
+                t for t in (performance_text, single_eval_text, observations_text) if t
+            ),
         )
         render_style_warnings(draft, chart=True)
         # AI 티 점검: 지금 입력칸의 원문(수행평가·자기평가서·관찰 메모)과 진로로 입력 복붙·진로 맺음·
@@ -6977,7 +7125,8 @@ else:
             height=100,
             placeholder=(
                 "예) 탐구 과정을 더 구체적으로 써줘 / 진로 연계를 줄이고 과목 역량 중심으로 / "
-                "마지막 문장을 후속 탐구 계획으로 마무리해줘"
+                "마지막 문장을 후속 탐구 계획으로 마무리해줘\n"
+                "※ 분량은 위 📏 분량에서 조절하세요"
             ),
             key="draft_feedback",
             max_chars=MAX_TEXT_CHARS,
@@ -7234,6 +7383,8 @@ else:
                 )
                 if b.get("length_note"):
                     st.caption(f"📏 분량 맞추기: {b['length_note']}")
+                elif b.get("expand_note"):
+                    st.caption(f"📏 {b['expand_note']}")
                 render_polish_note(b.get("polish_note") or "")
                 findings = rule_recheck_cached(b["draft"], custom_words)
                 if findings:

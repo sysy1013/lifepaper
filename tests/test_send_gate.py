@@ -79,7 +79,8 @@ def test_draft_post_tools_are_gated(app):
     mode.set_value(MODE_DRAFT).run()
     app.session_state["draft_text"] = RISKY
     app.run()
-    for label in ("피드백 반영하여 다시 쓰기", "품질 진단 실행", "오탈자 검사 실행", "목표 분량에 맞게"):
+    for label in ("피드백 반영하여 다시 쓰기", "품질 진단 실행", "오탈자 검사 실행", "목표 분량까지 늘리기"):
+        # 짧은 초안 → 분량 버튼은 '늘리기' 하나만 보인다(라벨 변경, 게이트는 동일)
         assert _btn(app, label).disabled, label
     app.checkbox(key="risk_ack_refine").check().run()
     assert not _btn(app, "피드백 반영하여 다시 쓰기").disabled

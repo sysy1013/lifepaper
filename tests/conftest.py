@@ -62,3 +62,22 @@ def pytest_collection_modifyitems(config, items):
         helpers = _apptest_helpers(mod)
         if fn.__name__ in helpers or any(n in helpers for n in getattr(item, "fixturenames", ())):
             item.add_marker(pytest.mark.slow)
+
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _no_live_length_adjust(request, monkeypatch):
+    """AppTest(slow)에서 초안 생성 뒤 '분량 자동 보정'이 실제 API를 부르지 않게 막는다.
+
+    기본 가짜 함수는 본문을 그대로 돌려준다(= 늘리지 못함 → 원문 유지, 기존 테스트 동작 불변).
+    테스트가 직접 monkeypatch하면 그쪽이 나중에 적용되어 우선한다.
+    """
+    if request.node.get_closest_marker("slow") is not None:
+        from core import gemini
+
+        monkeypatch.setattr(
+            gemini, "adjust_length_with_gemini", lambda text, *a, **k: text, raising=True
+        )
+    yield
