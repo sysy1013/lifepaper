@@ -216,7 +216,11 @@ def test_source_copy_short_overlap_ok():
 def test_new_stock_phrases():
     t = _titles(ai_tell_report("환경 문제에 관심을 가지고 자료를 찾음. 열정을 보임."))
     assert "관심을 가짐" in t and "열정/열의" in t
-    assert "바탕으로" in _titles(ai_tell_report("설문 결과를 바탕으로 안을 만듦. 게시함."))
+    # '바탕으로'는 세특 사실 문장에 1회는 정상(허용 0→1) — 2회부터 지적한다.
+    assert "바탕으로" not in _titles(ai_tell_report("설문 결과를 바탕으로 안을 만듦. 게시함."))
+    assert "바탕으로" in _titles(
+        ai_tell_report("설문 결과를 바탕으로 안을 만듦. 의견을 바탕으로 고쳐 게시함.")
+    )
 
 
 @pytest.mark.parametrize(

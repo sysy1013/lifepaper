@@ -85,11 +85,12 @@ def _attempt_timeout_s() -> float | None:
 # 작업별 상한(thinking_budget)을 둔다. 값은 권장 범위의 위쪽(품질 회귀 위험 최소)으로 잡았다.
 # - 검출·교정(analyze·proofread·adjust)은 이미 사고를 끈다(thinking=False → budget 0) — 그대로.
 # - 품질 진단(quality)·활동 요약은 기존(동적 사고) 유지.
+# - 초안 생성(draft·activity)은 상한 없음(동적 사고): 초안이 최종 품질을 정하는 단계라, 2048 상한을
+#   걸었을 때 같은 사실 재서술·인접 문장 명사 반복이 늘어난 라이브 관찰이 있어 되돌렸다.
+#   상한은 이미 쓴 글을 고치는 후속 작업(polish·refine·rewrite·alternatives)에만 건다.
 # LP_THINKING_BUDGET_SCALE(환경변수 또는 Streamlit Secrets): 배율. "0"/"off"면 상한을 끄고
 # 이전처럼 동적 사고, 0.5면 절반(최소 THINKING_BUDGET_MIN). 기본 1.
 THINKING_BUDGETS: dict[str, int] = {
-    "draft": 2048,
-    "activity": 2048,
     "refine": 1024,
     "rewrite": 1024,
     "polish": 1024,
@@ -270,12 +271,37 @@ def _record_usage(model_name: str, response) -> None:
                     "total_tokens": 0, "cached_tokens": 0,
                 },
             )
-            row["calls"] += 1
-            row["input_tokens"] += prompt
-            row["output_tokens"] += output
-            row["thoughts_tokens"] += thoughts
-            row["total_tokens"] += total or (prompt + output + thoughts)
+            # .get: 사고 설정 재시도 카운트(_record_thinking_fallback)가 먼저 만든 행일 수 있다.
+            row["calls"] = row.get("calls", 0) + 1
+            row["input_tokens"] = row.get("input_tokens", 0) + prompt
+            row["output_tokens"] = row.get("output_tokens", 0) + output
+            row["thoughts_tokens"] = row.get("thoughts_tokens", 0) + thoughts
+            row["total_tokens"] = row.get("total_tokens", 0) + (total or (prompt + output + thoughts))
             row["cached_tokens"] = row.get("cached_tokens", 0) + cached
+
+
+def _record_thinking_fallback(model_name: str) -> None:
+    """사고 설정(thinking_budget)을 모델이 거부해 설정 없이 다시 보낸 횟수를 모델별 행에 센다.
+
+    키 thinking_fallbacks는 비용 계산(estimate_cost)에 쓰이지 않고 화면 안내에만 쓰인다.
+    """
+    targets = [_USAGE]
+    acc = getattr(_CAPTURE, "acc", None)
+    if isinstance(acc, dict):
+        targets.append(acc)
+    with _USAGE_LOCK:
+        for store in targets:
+            row = store.setdefault(model_name or "unknown", {})
+            row["thinking_fallbacks"] = _as_int(row.get("thinking_fallbacks")) + 1
+
+
+def thinking_fallback_count(usage) -> int:
+    """사용량 dict(모델별)에서 사고 설정 없이 다시 보낸 호출 수 합계."""
+    return sum(
+        _as_int(row.get("thinking_fallbacks"))
+        for row in (usage or {}).values()
+        if isinstance(row, dict)
+    )
 
 
 # 실제 API 요청 수(성공·실패·재시도·폴백·사고 설정 재시도 포함). _record_usage는 성공 응답만 세므로
@@ -418,6 +444,8 @@ def promo_status(*, on: str | None = None) -> dict:
 EST_TOKENS_PER_CHAR = 1.0
 _EST_PROMPT_OVERHEAD_TOKENS = 800
 _EST_UNCAPPED_THINKING_TOKENS = 3000  # 상한을 끈 경우의 사고 토큰 가정(동적)
+# 상한 밖 모델(Lite 등)의 작업별 사고 토큰 대략치(기본 사고가 적다고 본다). 초안은 상한이 없어도 2048로 본다.
+_EST_LITE_THINKING = {"draft": 2048, "activity": 2048}
 
 
 def _est_thinking(task: str, model: str) -> int:
@@ -426,7 +454,7 @@ def _est_thinking(task: str, model: str) -> int:
         return b
     if model in THINKING_CAP_MODELS:
         return _EST_UNCAPPED_THINKING_TOKENS
-    return THINKING_BUDGETS.get(task, 1024)  # 상한 밖 모델(Lite 등): 기본 사고가 적다고 보고 대략치
+    return _EST_LITE_THINKING.get(task) or THINKING_BUDGETS.get(task, 1024)
 
 
 def estimate_draft_cost_usd(
@@ -555,6 +583,7 @@ class _GeminiModel:
             if "thinking" not in str(e).lower():
                 raise
             _count_api_call()
+            _record_thinking_fallback(used)
             response = self._client.models.generate_content(
                 model=used,
                 contents=prompt,

@@ -80,7 +80,8 @@ STOCK_PHRASES: tuple[tuple[str, str, int], ...] = (
         "관심을 가짐(도입 정형구)",
         0,
     ),
-    (r"바탕으로", "~을 바탕으로", 0),
+    # 세특 사실 문장에 한 번은 자연스럽다(입력 근거 연결). 두 번째부터 지적 — 앞 문장 되풀이 신호.
+    (r"바탕으로", "~을 바탕으로", 1),
     (r"열정|열의", "열정/열의", 0),
     # 어미 대체어가 새 틱이 된 말 (한 번은 괜찮고 두 번째부터 지적)
     (r"눈에\s?띔|눈에\s?띄었", "눈에 띔", 1),
@@ -592,10 +593,24 @@ def _repeats(items: list[tuple[str, str, str]]) -> list[str]:
     return out
 
 
-def repeated_noun_phrases(text: str) -> list[str]:
+ADJ_NOUN_MIN_LEN = 3  # 이웃 문장 '같은 명사+같은 조사' 반복은 3자 이상 명사만 본다(1-2자는 흔해 오탐).
+
+
+def _source_covers(stem: str, text: str, source: str | None) -> bool:
+    """입력 자료에 그 명사가 초안에 나온 횟수 이상 있으면 입력을 따른 반복으로 본다."""
+    if not source:
+        return False
+    src = re.sub(r"\s+", "", source)
+    return src.count(stem) >= re.sub(r"\s+", "", text).count(stem)
+
+
+def repeated_noun_phrases(text: str, source: str | None = None) -> list[str]:
     """한 문장 안, 또는 이웃 두 문장에 걸쳐 되풀이된 명사구(나온 순서, 중복 없음).
 
-    이웃 문장은 오탐을 줄이려 앞 어절까지 같은 2어절 구('실험 결과')만 본다.
+    이웃 문장은 오탐을 줄이려 두 경우만 본다.
+      - 앞 어절까지 같은 2어절 구('실험 결과')
+      - 3자 이상 명사가 같은 조사로 다시 나온 경우('당량점을 찾아냄. … 당량점을 결정함')
+        — 입력 자료(source)에 그 명사가 초안 횟수 이상 있으면 입력을 따른 것으로 보고 넘긴다.
     """
     per = [_np_items(s) for s in _sentences(text)]
     found: list[str] = []
@@ -609,11 +624,18 @@ def repeated_noun_phrases(text: str) -> list[str]:
             ph = f"{p} {s}"
             if p and ph in pa and ph not in found and s not in found:
                 found.append(ph)
+        na = {(s, j) for s, j, _p in a if len(s) >= ADJ_NOUN_MIN_LEN}
+        for s, j, _p in b:
+            if (s, j) not in na or s in found or any(f.endswith(" " + s) for f in found):
+                continue
+            if _source_covers(s, text, source):
+                continue
+            found.append(s)
     return found
 
 
-def _repeated_np_findings(text: str) -> list[dict]:
-    hits = repeated_noun_phrases(text)
+def _repeated_np_findings(text: str, source: str | None = None) -> list[dict]:
+    hits = repeated_noun_phrases(text, source)
     if not hits:
         return []
     return [
@@ -622,7 +644,8 @@ def _repeated_np_findings(text: str) -> list[dict]:
             "같은 명사구 반복",
             f"한 문장·이웃 문장에서 되풀이된 명사구 {len(hits)}곳: 「{'」, 「'.join(hits[:3])}」",
             "같은 명사구는 한 번만 쓰고, 입력 두 곳에서 겹친 내용이면 한 서술로 합치기"
-            "(예: '오차 원인을 되짚어 보며 오차 원인을 분석함' → '오차 원인을 되짚어 분석함')",
+            "(예: '오차 원인을 되짚어 보며 오차 원인을 분석함' → '오차 원인을 되짚어 분석함'). "
+            "이웃 문장이 같은 사실을 다시 말하면 한 문장으로 합치기",
             len(hits),
             min(4 * len(hits), 8),
             hits[:3],
@@ -872,7 +895,7 @@ def ai_tell_report(
         + _opening_findings(sents)
         + _clause_shape_findings(sents)
         + _ngram_findings(text)
-        + _repeated_np_findings(text)
+        + _repeated_np_findings(text, source)
         + _closing_findings(sents)
         + _capstone_findings(sents)
         + _career_tail_findings(sents, source, major)
@@ -946,4 +969,5 @@ HUMANIZE_RULES = f"""[사람이 쓴 듯한 문장 원칙]
 14. 덕목에 이름을 붙여 '보임'으로 맺지 않는다(유연함·꼼꼼함·책임감·성실함을 보임). 그 덕목이 드러난 행동만 적고, 근거 행동이 자료에 없으면 그 낱말을 지운다. 지운 자리를 새 사실로 채우지 않는다.
 15. 한 사실은 한 번만 쓴다. 같은 관찰을 말만 바꿔 다시 서술하거나 뜻이 같은 동사 둘을 겹쳐 쓰지 않는다(분석하고 검토함). 같은 명사구는 한 문장과 이웃 문장에서 한 번만 쓰고, 입력 두 곳에 같은 말이 겹치면 하나로 합쳐 서술한다('오차 원인을 되짚어 보며 오차 원인을 분석함'→'오차 원인을 되짚어 분석함'). 쓸 사실이 떨어지면 목표 분량보다 짧아도 거기서 끝낸다. 활동은 일어난 순서대로 쓴다.
 16. 입력 자료에 변화·성장 내용이 없으면 '처음에는', '점차', '~하면서 ~로 바뀜', '한층 성장함' 같은 변화 서술을 쓰지 않는다. 변화는 자료에 적힌 것만 쓴다.
-17. 입력 문장을 6어절 넘게 그대로 옮기지 않는다. 행동·대상만 남기고 교사의 관찰 문장으로 새로 쓴다."""
+17. 입력 문장을 6어절 넘게 그대로 옮기지 않는다. 행동·대상만 남기고 교사의 관찰 문장으로 새로 쓴다.
+18. 앞 문장에 쓴 내용을 '이를 바탕으로'로 받아 되풀이하지 않는다. 이웃 문장에 같은 명사를 같은 조사로 거듭 쓰지 않는다('당량점을 찾아냄. … 당량점을 결정함'→한 문장으로)."""

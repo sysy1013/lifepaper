@@ -188,6 +188,7 @@ from core.gemini import (
     price_for,
     review_guide_focus,
     promo_status,
+    thinking_fallback_count,
     track_usage,
     category_for_neis_item,
     polish_natural,
@@ -2608,6 +2609,7 @@ _COST_LITE_MODEL = "gemini-3.1-flash-lite"
 PRICE_NOTICE_BEFORE_DAYS = 60  # 할인 종료 며칠 전부터 안내할지
 PRICE_NOTICE_AFTER_DAYS = 31  # 종료 뒤 며칠 동안 '정상 가격으로 바뀜'을 안내할지
 COST_ESTIMATE_NOTE = "추정치이며 실제 청구액과 다를 수 있습니다."
+THINKING_FALLBACK_NOTE = "ℹ️ 일부 호출이 설정 없이 다시 시도됨(비용 추정에 반영)."
 
 
 def model_cost_help(on: str | None = None) -> str:
@@ -2676,6 +2678,8 @@ def render_cost_sidebar() -> None:
         st.caption(
             "ℹ️ 일부 요청은 일시 오류로 단가가 더 높은 다른 모델이 대신 처리했습니다(비용 추정에 반영)."
         )
+    if thinking_fallback_count(snap) > 0:
+        st.caption(THINKING_FALLBACK_NOTE)
 
 
 def render_draft_cost_estimate(
@@ -3397,8 +3401,9 @@ with st.sidebar:
         help="공용 PC라면 사용 후 눌러 주세요. 입력·결과·이력·되돌리기·이미지 미리보기를 모두 지웁니다.",
     )
 
-    # 비용 안내(추정): 세션 누적 비용은 직전 실행까지의 사용량(사이드바가 본문보다 먼저 그려짐).
-    render_cost_sidebar()
+    # 비용 안내(추정): 자리만 잡아 두고 스크립트 끝(render_workfile_once)에서 채운다 — 사이드바가
+    # 본문보다 먼저 그려져도 이번 실행에서 생성한 초안의 비용까지 같은 실행에 보인다.
+    _COST_BOX = st.container()
 
     # 세션 AI 호출 상한 안내 (값 자체는 secrets LP_SESSION_CALL_CAP, 화면에는 횟수만)
     if AI_METER.near_limit():
@@ -3417,6 +3422,9 @@ def render_workfile_once() -> None:
     if _WORKFILE_STATE["done"]:
         return
     _WORKFILE_STATE["done"] = True
+    # 화면 위치는 자리(container) 순서를 따른다 — 비용 줄은 가벼워 먼저 채운다.
+    with _COST_BOX:
+        render_cost_sidebar()
     with _WORKFILE_BOX:
         render_workfile_panel()
 
@@ -4209,7 +4217,44 @@ def render_activity_check(sec, draft: str, club_type: str, inputs: dict | None =
         draft, [v for k, v in st.session_state.items() if str(k).startswith(pfx_in)]
     )
 
-    rep = ai_tell_report(draft)
+    # 입력 칸 라벨별 원문(입력 복붙 점검)과 합친 원문(진로 맺음·근거 없는 수식어 판단).
+    fields = getattr(sec, "inputs", ()) or ()
+    act_sources = {
+        f.label: str((inputs or {}).get(f.key) or "")
+        for f in fields
+        if str((inputs or {}).get(f.key) or "").strip()
+    }
+    render_ai_tell_panel(
+        draft,
+        getattr(sec, "category", None),
+        source="\n".join(
+            v for v in (inputs or {}).values() if isinstance(v, str) and v.strip()
+        ),
+        sources=act_sources,
+        major=major,
+    )
+
+
+def render_ai_tell_panel(
+    draft: str,
+    category: str | None = None,
+    *,
+    source: str | None = None,
+    sources: dict[str, str] | None = None,
+    major: str | None = None,
+) -> None:
+    """AI 티 점검(참고) 펼침. 입력 원문·진로를 주면 입력 복붙·진로 맺음·근거 없는 수식어까지 본다.
+
+    모두 이 컴퓨터에서 계산만 한다(전송·저장 없음) — 마스킹과 무관하게 원문을 써도 밖으로 나가지 않는다.
+    """
+    rep = ai_tell_report(
+        draft,
+        category or None,
+        source=source or None,
+        sources={k: v for k, v in (sources or {}).items() if isinstance(v, str) and v.strip()}
+        or None,
+        major=(major or "").strip() or None,
+    )
     with st.expander(
         f"🤖 AI 티 점검 (참고) — {rep['level']} · {rep['score']}점", expanded=False
     ):
@@ -6851,6 +6896,21 @@ else:
             clear_keys=("quality_draft", "proofread_draft"),
         )
         render_style_warnings(draft, chart=True)
+        # AI 티 점검: 지금 입력칸의 원문(수행평가·자기평가서·관찰 메모)과 진로로 입력 복붙·진로 맺음·
+        # 근거 없는 수식어까지 본다. 로컬 계산만(전송 없음)이라 마스킹 전 원문을 써도 된다.
+        render_ai_tell_panel(
+            draft,
+            draft_category,
+            source="\n".join(
+                t for t in (performance_text, single_eval_text, observations_text) if t
+            ),
+            sources={
+                "수행평가 활동 내용": performance_text or "",
+                "학생 자기평가서": single_eval_text or "",
+                "교사 관찰 메모": observations_text or "",
+            },
+            major=major,
+        )
         render_polish_button(
             "draft_text",
             neis_limit or None,

@@ -100,8 +100,10 @@ def _budget(cfg):
 
 # ── 1) 사고 토큰 상한 ──
 def test_budget_per_task_and_model():
-    assert gemini._thinking_budget_for("draft", "gemini-3.6-flash") == 2048
-    assert gemini._thinking_budget_for("activity", "gemini-3.8-flash") == 2048
+    # 초안 생성(draft·activity)은 상한 없음(동적 사고) — 2048 상한에서 재서술·명사 반복이 늘어난
+    # 라이브 관찰로 되돌림(core.gemini THINKING_BUDGETS 주석). 후속 고치기 작업만 1024.
+    assert gemini._thinking_budget_for("draft", "gemini-3.6-flash") is None
+    assert gemini._thinking_budget_for("activity", "gemini-3.8-flash") is None
     for t in ("refine", "polish", "alternatives", "rewrite"):
         assert gemini._thinking_budget_for(t, "gemini-3.6-flash") == 1024
     # Lite·모르는 모델·작업 미지정은 건드리지 않음
@@ -112,18 +114,20 @@ def test_budget_per_task_and_model():
 
 
 @pytest.mark.parametrize(
-    "raw,want", [("0.5", 1024), ("off", None), ("0", None), ("0.01", 128), ("abc", 2048), ("", 2048)]
+    "raw,want", [("0.5", 512), ("off", None), ("0", None), ("0.01", 128), ("abc", 1024), ("", 1024)]
 )
 def test_budget_scale_env(monkeypatch, raw, want):
+    # 배율 동작은 그대로 — 상한이 남은 polish(1024) 기준으로 확인(draft는 상한 없음).
     monkeypatch.setenv(gemini.THINKING_SCALE_KEY, raw)
-    assert gemini._thinking_budget_for("draft", "gemini-3.6-flash") == want
+    assert gemini._thinking_budget_for("polish", "gemini-3.6-flash") == want
+    assert gemini._thinking_budget_for("draft", "gemini-3.6-flash") is None
 
 
 def test_calls_send_capped_budget(rec):
     gemini.generate_draft_with_gemini(
         "정보", "", "실험을 정리함.", "", 300, "k", model="gemini-3.6-flash"
     )
-    assert _budget(rec.configs[0]) == 2048
+    assert _budget(rec.configs[0]) is None  # 초안은 동적 사고(상한 없음)
     rec.configs.clear()
     gemini.suggest_sentence_alternatives(
         "토익을 봄.", [{"word": "토익"}], "", "k", model="gemini-3.6-flash"
@@ -160,22 +164,34 @@ def test_scale_off_restores_previous_config(rec, monkeypatch):
 
 
 def test_budget_rejected_retries_without_thinking(rec):
-    rec.replies = [ValueError("thinking_budget is not supported for this model"), "초안 본문임."]
-    out = gemini.generate_draft_with_gemini(
-        "정보", "", "실험을 정리함.", "", 300, "k", model="gemini-3.6-flash"
-    )
+    # 상한이 남은 polish로 확인(초안은 상한 없음). 재시도는 장부에 thinking_fallbacks로 남는다.
+    rec.replies = [ValueError("thinking_budget is not supported for this model"), "실험 과정을 정리함."]
+    with gemini.capture_usage() as acc:
+        out = gemini.polish_natural("실험을 정리함. 결과를 정리함.", "k", model="gemini-3.6-flash")
     assert out
-    assert _budget(rec.configs[0]) == 2048 and _budget(rec.configs[1]) is None
+    assert _budget(rec.configs[0]) == 1024 and _budget(rec.configs[1]) is None
+    assert gemini.thinking_fallback_count(acc) == 1
+    assert gemini.estimate_cost(acc, on="2026-12-07")["total_usd"] == 0.0  # 비용 계산엔 영향 없음
+
+
+def test_thinking_fallback_row_then_usage_ok():
+    # 재시도 카운트가 먼저 만든 행에 사용량이 더해져도 KeyError 없이 누적된다.
+    with gemini.capture_usage() as acc:
+        gemini._record_thinking_fallback("gemini-3.6-flash")
+        gemini._record_usage("gemini-3.6-flash", _Resp(10, 2))
+    row = acc["gemini-3.6-flash"]
+    assert row["calls"] == 1 and row["input_tokens"] == 10 and row["thinking_fallbacks"] == 1
+    assert gemini.thinking_fallback_count({}) == 0 and gemini.thinking_fallback_count(None) == 0
 
 
 def test_fallback_model_gets_its_own_budget_rule(rec):
-    # 3.6 → 일시 오류 3회 → 폴백(3-flash-preview: 상한 대상)
-    rec.replies = [RuntimeError("503 unavailable")] * 3 + ["초안 본문임."]
-    gemini.generate_draft_with_gemini(
-        "정보", "", "실험을 정리함.", "", 300, "k", model="gemini-3.6-flash"
+    # 3.6 → 일시 오류 3회 → 폴백(3-flash-preview: 상한 대상). 상한이 남은 alternatives로 확인.
+    rec.replies = [RuntimeError("503 unavailable")] * 3 + ['{"alternatives": ["실험을 정리함."]}']
+    gemini.suggest_sentence_alternatives(
+        "토익을 봄.", [{"word": "토익"}], "", "k", model="gemini-3.6-flash"
     )
     assert rec.models[3] == gemini.get_fallback_models("gemini-3.6-flash")[0]
-    assert _budget(rec.configs[3]) == 2048
+    assert _budget(rec.configs[3]) == 1024
 
 
 # ── 2) compact 지침 · 검토 항목 발췌 ──
@@ -438,8 +454,10 @@ def test_draft_estimate_ratio_lite_vs_base():
         lite = gemini.estimate_draft_cost_usd("gemini-3.1-flash-lite", 1000, 500, on=day)
         return b / lite
 
-    assert 2.4 <= ratio("2026-12-07") <= 3.0  # 안내 문구 '약 1/2.7'
-    assert 4.5 <= ratio("2027-01-01") <= 6.0  # 할인 종료 후 '약 1/5'
+    # 초안 사고 상한을 풀면서(동적 사고 3000토큰 가정) 기본 모델 추정치가 올라 비율이 커졌다
+    # (2.7→3.0, 5.4→6.1). 문구는 model_cost_help가 가격표에서 계산하므로 범위만 확인한다.
+    assert 2.6 <= ratio("2026-12-07") <= 3.4  # 안내 문구 '약 1/3.0'
+    assert 5.2 <= ratio("2027-01-01") <= 6.8  # 할인 종료 후 '약 1/6.1'
     assert gemini.estimate_draft_cost_usd("nope", 1000, 500) == 0.0
     assert gemini.estimate_draft_cost_usd(
         "gemini-3.6-flash", 1000, 500, polish=False, on="2026-12-07"
