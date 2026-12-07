@@ -84,7 +84,9 @@ def test_draft_post_tools_are_gated(app):
         assert _btn(app, label).disabled, label
     app.checkbox(key="risk_ack_refine").check().run()
     assert not _btn(app, "피드백 반영하여 다시 쓰기").disabled
-    assert _btn(app, "품질 진단 실행").disabled  # 표면마다 따로 확인
+    # 의도 변경(위험 확인 이어받기): 같은 학생·같은 위험 항목(지역명)은 한 번 확인하면 다른
+    # 버튼도 다시 묻지 않는다(이전: 표면마다 따로 확인). 상세 불변식은 test_risk_ack_ledger.py.
+    assert not _btn(app, "품질 진단 실행").disabled
 
 
 def test_clear_all_removes_history_undo_and_cache(app):

@@ -20,6 +20,7 @@
 import hashlib
 import io
 import re
+import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -252,7 +253,14 @@ from core.ocr import (
     prepare_image,
     validate_uploads,
 )
-from core.privacy import scan_identifying_risks
+from core.privacy import (
+    KIND_EMAIL,
+    KIND_NAME,
+    KIND_PHONE,
+    KIND_RRN,
+    KIND_STUDENT_NO,
+    scan_identifying_risks,
+)
 from core.security import register_secret
 from core.security import safe_error as _safe_error
 from core.project import replace_in_entries
@@ -492,6 +500,16 @@ def clear_all_session() -> None:
     for k in list(st.session_state.keys()):
         if k not in CLEAR_KEEP_KEYS:
             del st.session_state[k]
+
+
+# 위험 신호 확인 이어받기 원장(render_risk_gate 참고). 세션 상태에만 둔다 — CLEAR_KEEP_KEYS·
+# new_student_keep_keys에 넣지 않아 '모두 지우기'·'새 학생'에서 함께 지워진다.
+RISK_ACK_LEDGER_KEY = "_risk_ack_ledger"
+
+
+def reset_risk_ack_ledger() -> None:
+    """원장을 비운다(콜백에서도 안전). 다음 게이트부터 모든 위험 신호를 다시 묻는다."""
+    st.session_state.pop(RISK_ACK_LEDGER_KEY, None)
 
 
 # ──────────────────────────────────────────────
@@ -1232,7 +1250,7 @@ def render_image_input(
     # 대조 검증: 이미지는 마스킹할 수 없어 그대로 가지만, 전사본 텍스트는 마스킹해 보낸다.
     verify_map, _ = masked_ctx([transcript, major])
     verify_ok = (
-        render_risk_gate([transcript], f"risk_ack_{prefix}verify", verify_map)
+        render_risk_gate([transcript], f"risk_ack_{prefix}verify", verify_map, inherit=True)
         if transcript.strip()
         else True
     )
@@ -1478,7 +1496,9 @@ def render_quality_block(
     """
     render_sub("세특 품질 진단 (수석교사 루브릭)")
     st.caption("구체성 · 개별성 · 탐구 과정 · 성장·변화 · 진로 연계 5개 기준으로 평가합니다.")
-    gate_ok = render_risk_gate([text, major], f"risk_ack_{state_key}", mask_map or [])
+    gate_ok = render_risk_gate(
+        [text, major], f"risk_ack_{state_key}", mask_map or [], inherit=True
+    )
     if st.button(
         "품질 진단 실행",
         key=f"btn_{state_key}",
@@ -1546,7 +1566,7 @@ def render_proofread_block(
     render_sub("오탈자·맞춤법 검사")
     st.caption("오탈자·맞춤법·띄어쓰기·조사 오용을 검사합니다. 개조식 어미는 오류로 보지 않습니다.")
     if send_ok is None:
-        send_ok = render_risk_gate([text], f"risk_ack_{state_key}", mask_map)
+        send_ok = render_risk_gate([text], f"risk_ack_{state_key}", mask_map, inherit=True)
     if st.button(
         "오탈자 검사 실행",
         key=f"btn_{state_key}",
@@ -1786,7 +1806,7 @@ def render_length_adjuster(
         "기준을 바꾸려면 화면 맨 위 '분량 기준'에서 고르세요."
     )
 
-    gate_ok = render_risk_gate([text], f"risk_ack_len_{widget_key}", mask_map)
+    gate_ok = render_risk_gate([text], f"risk_ack_len_{widget_key}", mask_map, inherit=True)
     result_key = f"lenadj_res_{widget_key}"
     clicked = False
     if action == ACTION_OK:
@@ -3066,6 +3086,8 @@ def _apply_workfile(snap: dict) -> None:
     ss = st.session_state
     # 이전 학생 결과·되돌리기가 새지 않게 먼저 비운다.
     reset_review_state()
+    # 불러온 작업 파일 = 학생 전환 — 위험 신호 확인 이어받기 원장도 비운다.
+    reset_risk_ack_ledger()
     for k in (
         "draft_context", "draft_context_map", "draft_variants", "draft_variant_notes",
         "quality_draft", "proofread_draft",
@@ -3299,6 +3321,8 @@ with st.sidebar:
         "🛡️ 자동 마스킹 (권장)",
         value=True,
         key="auto_mask",
+        # 설정이 바뀌면 이 학생에서 이어받던 위험 신호 확인을 모두 무효로 한다.
+        on_change=reset_risk_ack_ledger,
         help="목록에 없어도 보낼 글에서 찾은 이름·학번·전화번호·주민등록번호·이메일 패턴을 "
         "전송 직전 《비공개n》으로 바꾸고, 결과에서 원래 표현으로 되돌립니다.",
     )
@@ -3641,7 +3665,12 @@ def mask_exclude_words() -> list[str]:
 
 
 def _on_mask_exclude() -> None:
-    st.session_state[MASK_EXCLUDE_KEY] = list(st.session_state.get(MASK_EXCLUDE_PICK_KEY) or [])
+    prev = set(mask_exclude_words())
+    new = list(st.session_state.get(MASK_EXCLUDE_PICK_KEY) or [])
+    st.session_state[MASK_EXCLUDE_KEY] = new
+    # 제외어가 늘면(가리지 않고 보낼 표현이 생기면) 이어받던 위험 신호 확인을 모두 무효로 한다.
+    if set(new) - prev:
+        reset_risk_ack_ledger()
 
 
 def render_auto_mask_note(auto_words: list[str]) -> None:
@@ -3776,11 +3805,76 @@ def _render_risk_table(risks: list[dict]) -> None:
     )
 
 
+# ── 위험 신호 확인 이어받기(단일 학생 흐름 전용) ──
+# 같은 학생에서 한 번 확인한 위험 항목(지역명·고유 제목·학교명 의심)은 버튼마다 다시 묻지 않는다.
+# 원장은 세션 상태에만 있고(작업 파일·내보내기·이력에 넣지 않음) 표현 원문 대신 세션 비밀값으로
+# 키를 건 해시만 담는다. 학생 전환(새 학생·작업 파일 불러오기)·모두 지우기는 세션 키 삭제로 비워지고,
+# 자동 마스킹 설정 변경·제외어 추가·가릴 단어(맵) 축소는 아래 지문 검사·콜백이 비운다.
+# RISK_ACK_LEDGER_KEY·reset_risk_ack_ledger는 사이드바 위젯 콜백에서 쓰여 위쪽(clear_all_session 옆)에 둔다.
+# 이어받기 금지 — 사람·연락처를 직접 가리키는 신호는 본문이 바뀔 때마다 다시 확인한다.
+RISK_ACK_NO_INHERIT_KINDS = frozenset({KIND_PHONE, KIND_EMAIL, KIND_RRN, KIND_NAME, KIND_STUDENT_NO})
+RISK_ACK_NAME_TIP = (
+    "💡 별명·애칭·두 글자 이름·드문 성씨는 자동 탐지가 놓칠 수 있습니다. "
+    "사이드바 '가릴 단어'에 등록했는지 한 번 확인해 주세요."
+)
+
+
+def _ledger_hash(salt: bytes, text: str) -> str:
+    return hashlib.blake2b(text.encode("utf-8"), key=salt, digest_size=16).hexdigest()
+
+
+def _risk_ack_ledger(auto_on: bool) -> dict:
+    """현재 설정 지문과 맞는 원장을 돌려준다. 맵 축소·제외어 추가·자동 마스킹 변경이면 새로 만든다."""
+    ss = st.session_state
+    led = ss.get(RISK_ACK_LEDGER_KEY)
+    if not isinstance(led, dict) or not isinstance(led.get("salt"), bytes):
+        led = None
+
+    def _fp(salt_: bytes) -> tuple[frozenset, frozenset]:
+        w_ = frozenset(
+            _ledger_hash(salt_, unicodedata.normalize("NFC", w)) for w, _ in (mask_map or [])
+        )
+        e_ = frozenset(
+            _ledger_hash(salt_, unicodedata.normalize("NFC", w)) for w in mask_exclude_words()
+        )
+        return w_, e_
+
+    if led is not None:
+        words, excl = _fp(led["salt"])
+        if (
+            led.get("auto") != auto_on
+            or not led.get("words", frozenset()) <= words  # 맵 축소(확장은 유지)
+            or not excl <= led.get("excl", frozenset())  # 제외어 추가(줄이면 더 가리는 쪽이라 유지)
+        ):
+            led = None
+    if led is None:
+        # 무효화 때는 비밀값도 새로 뽑는다(이전 해시·서명이 우연히 이어지지 않게).
+        led = {"salt": os.urandom(16), "items": set(), "shown_tip": False}
+        words, excl = _fp(led["salt"])
+    led["auto"], led["words"], led["excl"] = auto_on, words, excl
+    ss[RISK_ACK_LEDGER_KEY] = led
+    return led
+
+
+def _risk_item_key(salt: bytes, r: dict) -> str:
+    expr = " ".join(unicodedata.normalize("NFC", str(r.get("text") or "")).split())
+    return _ledger_hash(salt, f"{r.get('kind')}\x00{expr}")
+
+
+def _record_risk_ack(ack_key: str, keys: tuple) -> None:
+    """확인 체크 on_change: 체크되면 이번 항목을 원장에 넣는다(같은 실행의 다른 게이트도 바로 반영)."""
+    led = st.session_state.get(RISK_ACK_LEDGER_KEY)
+    if st.session_state.get(ack_key) and isinstance(led, dict):
+        led.setdefault("items", set()).update(keys)
+        led["shown_tip"] = True  # 이 학생 첫 확인 완료 — 탐지 한계 안내는 더 반복하지 않는다
+
+
 def render_risk_gate(
     texts: list[str],
     ack_key: str,
     send_map: list[tuple[str, str]] | None = None,
     preview: bool = False,
+    inherit: bool = False,
 ) -> bool:
     """모든 Gemini 전송 경로의 공통 개인정보 게이트. True면 전송(버튼 활성)을 허용한다.
 
@@ -3789,6 +3883,8 @@ def render_risk_gate(
     마스킹을 적용한 '실제 전송 텍스트'에서 scan_identifying_risks로 식별 위험 신호를 찾고,
     위험 신호가 있거나 자동 마스킹이 꺼져 있으면 ack_key 체크박스를 체크해야 True.
     본문(마스킹 후)이 바뀌면 이전 확인은 무효가 된다. preview=True면 전송 텍스트 미리보기를 함께 보인다.
+    inherit=True(단일 학생 흐름만): 자동 마스킹이 켜져 있으면 이 학생에서 이미 확인한 위험 항목
+    (이어받기 허용 kind)은 다시 묻지 않고 새 항목만 묻는다. 일괄 경로는 False(기존 동작).
     """
     texts = [t for t in texts if t and t.strip()]
     if not texts:
@@ -3808,6 +3904,30 @@ def render_risk_gate(
     masked, risks = memo("risk_scan", (texts, [list(p) for p in send_map]), _scan)
     auto_off = not st.session_state.get("auto_mask", True)
 
+    # 이어받기: 자동 마스킹 켜짐 + 단일 학생 흐름일 때만. 판단은 항상 위 실제 전송본 스캔 결과로 한다.
+    inherit_on = bool(inherit) and not auto_off
+    all_risks = risks
+    inherited = 0
+    led = None
+    ack_items: tuple = ()
+    if inherit_on:
+        led = _risk_ack_ledger(True)
+        salt, known = led["salt"], led["items"]
+        keyed = [(r, _risk_item_key(salt, r)) for r in risks]
+        risks = [r for r, k in keyed if r["kind"] in RISK_ACK_NO_INHERIT_KINDS or k not in known]
+        inherited = len(all_risks) - len(risks)
+        ack_items = tuple(
+            sorted({k for r, k in keyed if r["kind"] not in RISK_ACK_NO_INHERIT_KINDS})
+        )
+    elif inherit and auto_off:
+        # 자동 마스킹 꺼짐: 이어받기 없이 매번 본문 서명으로 확인(원장도 무효화).
+        reset_risk_ack_ledger()
+    inherit_note = (
+        f"✅ 이 학생에서 이미 확인한 위험 신호 {inherited}건은 다시 묻지 않습니다."
+        if inherited
+        else ""
+    )
+
     if preview:
         label = "📤 실제로 전송되는 텍스트(마스킹 적용 후)"
         if risks:
@@ -3818,14 +3938,24 @@ def render_risk_gate(
             st.text(joined[:3000] + ("…" if len(joined) > 3000 else ""))
             if risks:
                 _render_risk_table(risks)
-            else:
+            elif not inherited:
                 st.caption("✅ 학생·학교를 특정할 만한 위험 신호를 찾지 못했습니다.")
+            if inherit_note:
+                st.caption(inherit_note)
 
     if not risks and not auto_off:
+        if inherit_note and not preview:
+            st.caption(inherit_note)
         return True
 
     # 본문이 바뀌면 이전 확인은 무효 — 위젯 생성 전에 체크 값을 지운다.
-    sig = hash((tuple(masked), auto_off))
+    # 이어받기 경로는 원장 세대(비밀값)도 서명에 넣는다 — 원장이 무효화되면 같은 본문이어도 다시 확인.
+    # (물을 항목 목록 자체는 넣지 않는다: 체크하는 순간 항목이 원장으로 옮겨 가 서명이 바뀌면
+    #  방금 한 체크가 풀린다. 새 항목은 본문 변경(=서명 변경)으로만 생긴다.)
+    if inherit_on:
+        sig = hash((tuple(masked), auto_off, led["salt"]))
+    else:
+        sig = hash((tuple(masked), auto_off))
     sig_key = f"{ack_key}_sig"
     if st.session_state.get(sig_key) != sig:
         st.session_state.pop(ack_key, None)
@@ -3842,7 +3972,23 @@ def render_risk_gate(
         if not preview:
             with st.expander(f"⚠️ 위험 신호 {len(risks)}건 보기", expanded=False):
                 _render_risk_table(risks)
-    return st.checkbox("위험 신호를 확인했고 그대로 전송합니다", key=ack_key)
+    if inherit_note:
+        st.caption(inherit_note)
+    if not inherit_on:
+        return st.checkbox("위험 신호를 확인했고 그대로 전송합니다", key=ack_key)
+    # 탐지 한계(별명·두 글자 이름 등)는 체크로 못 막는다 — 학생별 첫 확인 때 한 줄 안내.
+    if not led.get("shown_tip"):
+        st.caption(RISK_ACK_NAME_TIP)
+    ok = st.checkbox(
+        "위험 신호를 확인했고 그대로 전송합니다",
+        key=ack_key,
+        on_change=_record_risk_ack,
+        args=(ack_key, ack_items),
+    )
+    if ok:
+        led["items"].update(ack_items)
+        led["shown_tip"] = True
+    return ok
 
 
 def render_send_preview(text: str) -> bool:
@@ -3850,7 +3996,7 @@ def render_send_preview(text: str) -> bool:
 
     공통 게이트(render_risk_gate)의 미리보기 모드. 확인 체크박스 key는 'risk_ack'.
     """
-    return render_risk_gate([text], "risk_ack", preview=True)
+    return render_risk_gate([text], "risk_ack", preview=True, inherit=True)
 
 
 def summarize_batch_send(items: list[tuple[str, str]]) -> tuple[list[dict], list[tuple[str, str]]]:
@@ -4269,7 +4415,7 @@ def render_polish_button(
         return
     note_key = f"{widget_key}_polish_note"
     pmap, _pauto = masked_ctx([current, major] + list(extra_texts or []), base=base)
-    pok = render_risk_gate([current], f"{widget_key}_polish_risk_ack", pmap)
+    pok = render_risk_gate([current], f"{widget_key}_polish_risk_ack", pmap, inherit=True)
     if st.button(
         "✍️ 어미 다듬기",
         key=f"{widget_key}_polish",
@@ -4516,7 +4662,7 @@ def render_activity_draft(sec_key: str) -> None:
 
     gate_texts = [v for k, v in inputs.items() if k != "club_type"] + [major] + style_examples
     send_map, send_auto = masked_ctx(gate_texts)
-    ok = render_risk_gate(gate_texts, "act_sec_risk_ack", send_map)
+    ok = render_risk_gate(gate_texts, "act_sec_risk_ack", send_map, inherit=True)
     gen = st.button(
         f"✍️ {sec.name} 초안 생성",
         key="act_sec_generate",
@@ -4657,7 +4803,9 @@ def render_activity_draft(sec_key: str) -> None:
         ))
         refine_texts = [draft, feedback, major] + ctx_vals
         rmap, _ = masked_ctx(refine_texts)
-        rok = render_risk_gate(refine_texts, f"act_sec_risk_ack_refine_{sec.key}", rmap)
+        rok = render_risk_gate(
+            refine_texts, f"act_sec_risk_ack_refine_{sec.key}", rmap, inherit=True
+        )
         if st.button(
             "🔁 피드백 반영하여 다시 쓰기",
             key=f"act_sec_refine_{sec.key}",
@@ -5313,7 +5461,7 @@ def render_sentence_alternatives(
         texts = [it["sentence"] for it in items] + [major]
         # 문장 하나만 보내면 이름이 1번뿐이라 자동 탐지가 못 잡을 수 있어 전체 글도 탐지에 넣는다.
         alt_map, _ = masked_ctx(texts + [text], base=base)
-        ok = render_risk_gate(texts, f"risk_ack_alt_{key}", alt_map)
+        ok = render_risk_gate(texts, f"risk_ack_alt_{key}", alt_map, inherit=True)
         longest = max(len(it["sentence"]) for it in items)
         observed = [r for r in st.session_state.get(ALT_USAGE_KEY) or [] if isinstance(r, dict)]
         cost = estimate_alt_cost_usd(AI_MODEL, longest, observed=observed)
@@ -5813,7 +5961,7 @@ if mode == MODE_REVIEW:
             render_step(next_step, "수정본 만들기")
             next_step += 1
             rewrite_ok = render_risk_gate(
-                [review["text"], major], "risk_ack_rewrite", rev_map
+                [review["text"], major], "risk_ack_rewrite", rev_map, inherit=True
             )
             if st.button(
                 REWRITE_LABEL,
@@ -5879,7 +6027,7 @@ if mode == MODE_REVIEW:
                     st.success("✅ 수정본에서 기본 검사 금지 패턴이 검출되지 않았습니다.")
 
                 recheck_ok = render_risk_gate(
-                    [revised, major], "risk_ack_recheck", rev2_map
+                    [revised, major], "risk_ack_recheck", rev2_map, inherit=True
                 )
                 # NEIS 입력 전 마지막 확인은 다운로드 버튼 바로 위에 둔다.
                 render_final_checklist("revised")
@@ -6433,7 +6581,7 @@ else:
                 activity_err = safe_error(e)
         act_map, act_auto = masked_ctx([activity_raw, subject])
         act_ok = render_risk_gate(
-            [activity_raw, subject], "risk_ack_activity", act_map
+            [activity_raw, subject], "risk_ack_activity", act_map, inherit=True
         )
         if st.button(
             SUMMARIZE_LABEL,
@@ -6822,7 +6970,11 @@ else:
     draft_gate_map, draft_gate_auto = masked_ctx(draft_gate_texts)
     # 보내기 전에 자동으로 가릴 표현을 보여 주고, 오탐은 제외할 수 있게 한다.
     render_auto_mask_note(draft_gate_auto)
-    draft_ok = render_risk_gate(draft_gate_texts, "risk_ack_draft", draft_gate_map)
+    # 일괄 초안(여러 파일·표)은 기존 동작(이어받기 없음), 단일 초안만 이어받는다.
+    draft_ok = render_risk_gate(
+        draft_gate_texts, "risk_ack_draft", draft_gate_map,
+        inherit=not (len(eval_files) > 1 or is_eval_table),
+    )
 
     # 비용 사전 안내(추정): 일괄이면 학생 수 × 1명당, 단일이면 1건(2버전이면 ×2).
     try:
@@ -7320,6 +7472,7 @@ else:
                 + [x for x in (refine_ctx.get("style_examples") or []) if isinstance(x, str)],
                 "risk_ack_refine",
                 refine_map,
+                inherit=True,
             )
             # '이 메모를 넣어 다시 쓰기'는 피드백 칸을 채운 뒤 같은 재생성 경로(게이트 통과 시)를 탄다.
             memo_go = bool(st.session_state.pop(MEMO_REFINE_PENDING_KEY, False))
