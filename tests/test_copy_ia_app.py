@@ -142,20 +142,21 @@ def test_no_key_message_has_no_secrets_path(make_app):
 # ── 4. 이미지 동의 체크박스 (항상 보이고 실행을 막음) ──
 def test_image_consent_checkbox_present_and_gating(make_app):
     at = make_app()
-    _in_root(lambda: at.radio(key="review_input_method").set_value("이미지로 읽기").run())
+    _in_root(lambda: at.radio(key="review_input_method").set_value("화면 캡처·사진으로 넣기").run())
     assert not at.exception
     cb = at.checkbox(key="image_consent")
     assert cb.value is False
-    assert "마스킹할 수 없습니다" in _texts(at, "warning")
+    assert "가려지지 않습니다" in _texts(at, "warning")
     assert any(str(e.label) == "자세히" for e in at.expander)
-    assert _btn(at, "텍스트로 옮기기").disabled
-    assert "위 안내에 동의하면" in _texts(at, "caption")
+    assert at.button(key="btn_transcribe").disabled
+    assert at.file_uploader(key="image_files").disabled
+    assert "먼저 ①을 체크해 주세요" in _texts(at, "info")
 
     _in_root(lambda: at.checkbox(key="image_consent").check().run())
     assert at.checkbox(key="image_consent").value is True
-    assert "위 안내에 동의하면" not in _texts(at, "caption")
+    assert "먼저 ①을 체크해 주세요" not in _texts(at, "info")
     # 이미지가 없으면 동의해도 실행할 수 없다
-    assert _btn(at, "텍스트로 옮기기").disabled
+    assert at.button(key="btn_transcribe").disabled
 
 
 # ── 5. 모드 라디오: 라벨 숨김 + key로 접근 ──

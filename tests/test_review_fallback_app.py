@@ -180,13 +180,13 @@ def test_image_preprocess_cached_per_session(monkeypatch):
         at.secrets["GEMINI_API_KEY"] = FAKE_KEY
         at.session_state["auth_ok"] = True
         at.run()
-        method = next(r for r in at.radio if any("이미지로 읽기" in str(o) for o in r.options))
-        method.set_value(next(o for o in method.options if "이미지로 읽기" in str(o))).run()
+        method = next(r for r in at.radio if any("화면 캡처·사진으로 넣기" in str(o) for o in r.options))
+        method.set_value(next(o for o in method.options if "화면 캡처·사진으로 넣기" in str(o))).run()
         at.checkbox(key="image_consent").check().run()
         at.file_uploader(key="image_files").set_value(("a.png", png, "image/png")).run()
-        _btn(at, "텍스트로 옮기기").click().run()
+        # 넣으면 자동으로 읽는다 → 대조 → '다시 읽기'(같은 파일은 전처리 캐시 재사용)
         _btn(at, "원본과 다시 맞춰 보기").click().run()
-        _btn(at, "텍스트로 옮기기").click().run()
+        at.button(key="btn_transcribe").click().run()
         return at
 
     at = _run_in_root(go)

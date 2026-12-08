@@ -267,12 +267,12 @@ def test_self_eval_image_feeds_draft(make_app, monkeypatch):
 
     def go(at):
         _mode2(at)
-        at.radio(key="eval_input_method").set_value("이미지로 읽기").run()
-        assert _btn(at, "텍스트로 옮기기").disabled  # 동의 전
-        assert "Win+Shift+S" in _captions(at)
+        at.radio(key="eval_input_method").set_value("화면 캡처·사진으로 넣기").run()
+        assert at.button(key="btn_eval_transcribe").disabled  # 동의 전
+        assert "Win + Shift + S" in " ".join(str(m.value) for m in at.markdown)
         at.checkbox(key="eval_image_consent").check().run()
+        # 넣기만 하면 자동으로 읽는다(버튼 없이).
         at.file_uploader(key="eval_image_files").set_value(("e.png", _png(), "image/png")).run()
-        _btn(at, "텍스트로 옮기기").click().run()
         assert at.text_area(key="eval_image_transcript").value.startswith("자기평가")
         at.text_area(key="eval_image_transcript").input("자기평가: 데이터 분석 탐구를 함. 교사 수정").run()
         at.text_input(key="major").input("통계학과").run()
@@ -299,10 +299,9 @@ def test_self_eval_image_transcribe_failure(make_app, monkeypatch):
 
     def go(at):
         _mode2(at)
-        at.radio(key="eval_input_method").set_value("이미지로 읽기").run()
+        at.radio(key="eval_input_method").set_value("화면 캡처·사진으로 넣기").run()
         at.checkbox(key="eval_image_consent").check().run()
         at.file_uploader(key="eval_image_files").set_value(("e.png", _png(), "image/png")).run()
-        _btn(at, "텍스트로 옮기기").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -323,11 +322,10 @@ def test_activity_image_summary(make_app, monkeypatch):
 
     def go(at):
         _mode2(at)
-        at.radio(key="activity_input_method").set_value("이미지로 읽기").run()
+        at.radio(key="activity_input_method").set_value("화면 캡처·사진으로 넣기").run()
         assert _btn(at, "요약 만들기").disabled
         at.checkbox(key="act_image_consent").check().run()
         at.file_uploader(key="act_image_files").set_value(("r.png", _png(), "image/png")).run()
-        at.button(key="btn_act_transcribe").click().run()
         _ack_all(at)
         btn = _btn(at, "요약 만들기")
         assert not btn.disabled
@@ -343,8 +341,8 @@ def test_mode1_image_keys_unchanged(make_app, monkeypatch):
     at = make_app()
 
     def go(at):
-        method = next(r for r in at.radio if any("이미지로 읽기" in str(o) for o in r.options))
-        method.set_value(next(o for o in method.options if "이미지로 읽기" in str(o))).run()
+        method = next(r for r in at.radio if any("화면 캡처·사진으로 넣기" in str(o) for o in r.options))
+        method.set_value(next(o for o in method.options if "화면 캡처·사진으로 넣기" in str(o))).run()
         at.checkbox(key="image_consent").check().run()
         at.file_uploader(key="image_files").set_value(("a.png", _png(), "image/png")).run()
         at.button(key="btn_transcribe").click().run()

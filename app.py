@@ -261,6 +261,7 @@ from core.privacy import (
     KIND_NAME,
     KIND_PHONE,
     KIND_RRN,
+    KIND_SCHOOL,
     KIND_STUDENT_NO,
     scan_identifying_risks,
 )
@@ -527,7 +528,7 @@ RUN_REVIEW_LABEL = "🔍 금지 표현 찾기"
 REWRITE_LABEL = "✏️ 금지 표현 고친 수정본 만들기"
 RECHECK_LABEL = "🔁 수정본도 한 번 더 검사"
 SUMMARIZE_LABEL = "📝 활동 요약 만들기"
-TRANSCRIBE_LABEL = "🔎 이미지 글자를 텍스트로 옮기기"
+TRANSCRIBE_LABEL = "🔁 다시 읽기"
 VERIFY_LABEL = "🧐 원본과 다시 맞춰 보기 (선택 — 이미지와 읽어 낸 글 차이 찾기)"
 LENGTH_FIT_LABEL = "📏 분량 맞추기(늘리기·줄이기)"
 # 결과 화면 분량 버튼 — 현재 분량에 따라 하나만 보인다(core.length.length_action).
@@ -1028,34 +1029,34 @@ def render_final_checklist(key: str) -> None:
 
 
 # ──────────────────────────────────────────────
-# 이미지로 읽기 (학생부 캡처·사진·스캔 PDF → Gemini 전사)
+# 화면 캡처·사진으로 넣기 (학생부 캡처·사진·스캔 PDF → AI 전사)
 # ──────────────────────────────────────────────
 # 입력 방식 라벨은 짧게, 받는 형식은 업로더 안내에 적는다.
 FILE_INPUT_METHOD = "파일 올리기"
 PASTE_INPUT_METHOD = "붙여넣기"
-IMAGE_INPUT_METHOD = "이미지로 읽기"
+IMAGE_INPUT_METHOD = "화면 캡처·사진으로 넣기"
 # 모드2 자기평가서·수행평가 자료 입력 방식 (모드1과 같은 라벨)
 EVAL_FILE_METHOD = FILE_INPUT_METHOD
 EVAL_IMAGE_METHOD = IMAGE_INPUT_METHOD
 
 # 항상 보이는 3줄 요약(위험·동의 요건은 그대로) + '자세히' 펼침에 전체 안내.
 IMAGE_CONSENT_SHORT = (
-    "**이미지는 원본 그대로 AI(Google Gemini, 외부 서버)로 전송되며, 마스킹할 수 없습니다.**\n\n"
-    "이름·학번·학교명·사진·서명은 **검은 사각형으로 완전히 가린** 이미지만 올려 주세요"
-    "(흐림·모자이크는 읽힐 수 있음).\n\n"
-    "읽어 낸 글은 마스킹해 보내지만, '원본과 다시 맞춰 보기' 때 이미지는 다시 전송됩니다."
+    "**그림은 올리는 즉시 AI 서비스로 그대로 보내지며 가려지지 않습니다.**\n\n"
+    "이름·학번·학교명(사진·서명 포함)은 **검은 네모로 완전히 칠한 그림만** 올려 주세요"
+    "(흐리게·모자이크는 읽힐 수 있어요).\n\n"
+    "읽은 글은 이름 등을 가려서 보내지만, '원본과 다시 맞춰 보기'를 누르면 그림이 한 번 더 전송됩니다."
 )
 IMAGE_CONSENT_NOTICE = (
-    "- 올린 이미지(또는 PDF)는 글자를 읽기 위해 **원본 그대로 Google Gemini API(외부 서버)로 "
-    "전송**됩니다. **이미지는 마스킹할 수 없습니다** — 마스킹 목록·자동 마스킹은 이미지 속 "
+    "- 넣은 그림(또는 PDF)은 글자를 읽기 위해 **넣는 즉시 그대로 외부 AI 서비스(Google)로 "
+    "전송**됩니다. **그림 속 글자는 가릴 수 없습니다** — 가릴 단어·자동 가리기는 그림 속 "
     "글자에 적용되지 않습니다.\n"
-    "- 올리기 전에 **학생 이름·학번·학교명·사진·서명 등을 검게 칠해 가린(블랙아웃) 이미지**만 "
-    "올려 주세요. 사각형으로 완전히 덮어야 합니다(흐림·모자이크는 읽힐 수 있음).\n"
-    "- **무료 API 키**는 Google 약관상 입력 내용이 제품 개선에 사용되고 사람이 검토할 수 있습니다. "
-    "학생부 이미지는 **유료(결제 활성) 키 환경에서만** 사용하기를 강력히 권장합니다"
+    "- 넣기 전에 **학생 이름·학번·학교명·사진·서명 등을 검게 칠해 가린 그림**만 "
+    "넣어 주세요. 네모로 완전히 덮어야 합니다(흐리게·모자이크는 읽힐 수 있음).\n"
+    "- **무료 키**는 Google 약관상 입력 내용이 제품 개선에 쓰이고 사람이 검토할 수 있습니다. "
+    "학생부 그림은 **유료(결제 활성) 키 환경에서만** 쓰기를 강력히 권장합니다"
     "(키 유형은 관리자에게 확인).\n"
-    "- 읽어 낸 글로 검토·비교할 때 텍스트에는 마스킹이 적용됩니다"
-    "(단, '원본과 다시 맞춰 보기' 때 이미지는 다시 전송됩니다)."
+    "- 읽은 글로 검토·비교할 때 글에는 가리기가 적용됩니다"
+    "(단, '원본과 다시 맞춰 보기' 때 그림은 다시 전송됩니다)."
 )
 
 
@@ -1085,13 +1086,112 @@ def _image_parts(files) -> tuple[list[tuple[bytes, str]], list[tuple[str, bytes 
     return parts, previews
 
 
-# Streamlit 파일 업로더는 (설치·고정 버전 모두에서) 클립보드 붙여넣기를 지원하지 않는다
-# — 업로더 프런트엔드 번들에 paste 처리기가 없음. 그래서 캡처는 '저장 → 업로드'로 안내한다.
+# 화면 캡처 안내(큰 글씨). 붙여넣기 칸(업로더 상자)에 Ctrl+V가 되도록 아래 JS 보조 스크립트를 붙인다.
 CAPTURE_HINT = (
-    "💡 화면 캡처: **Win+Shift+S**로 캡처한 뒤 ① 아래 **붙여넣기 입력칸**을 클릭하고 "
-    "**Ctrl+V → Enter**, 또는 ② 저장한 파일을 업로더에 끌어다 놓으세요. "
-    "(업로더 자체는 Ctrl+V를 지원하지 않습니다.)"
+    "**화면 캡처: Win + Shift + S** 로 필요한 부분을 잡은 뒤, "
+    "**아래 상자 안을 한 번 클릭하고 Ctrl + V** 를 누르세요.\n\n"
+    "캡처 파일이 이미 있으면 **아래 상자로 끌어다 놓아도** 됩니다."
 )
+
+# 동의는 세션에 한 번만 받는다(값만 공유, 체크박스 key는 화면마다 따로 둬 중복 위젯 오류를 피한다).
+# '모두 지우기'(clear_all_session)에서 함께 지워지도록 CLEAR_KEEP_KEYS에는 넣지 않는다.
+IMG_CONSENT_SESSION_KEY = "_img_consent_session"
+IMAGE_CONSENT_LABEL = "이름·학교를 가렸습니다"
+# 자동 글자 읽기: 세션 상한, 개인정보가 보인 뒤에는 자동을 멈추는 표시, 업로더 초기화 번호.
+AUTO_TX_LIMIT = 30
+AUTO_TX_COUNT_KEY = "_auto_tx_count"
+AUTO_TX_OFF_KEY = "_auto_tx_off"
+IMG_NONCE_KEY = "_img_widget_nonce"
+TRANSCRIBE_FIRST_LABEL = "🔎 글자 읽기"
+TRANSCRIBE_NEW_LABEL = "🔁 새 그림으로 다시 읽기"
+IMAGE_CLEAR_LABEL = "🗑️ 그림·읽은 글 비우기"
+PII_SEEN_MESSAGE = (
+    "🚨 그림에 이름이 보였어요. 이미 전송됐어요. 다음부터는 가려서 올려 주세요. "
+    "(이번 접속에서는 자동 읽기를 멈추고, 버튼을 눌러야 읽습니다.)"
+)
+# 전사 직후 '그림에 개인정보가 보였는지' 판단에 쓰는 신호(지역·제목처럼 본문에 흔한 것은 뺀다).
+_PII_SEEN_KINDS = frozenset(
+    {KIND_NAME, KIND_STUDENT_NO, KIND_RRN, KIND_PHONE, KIND_EMAIL, KIND_SCHOOL}
+)
+# 그림 관련 세션 값(접두사 뒤 이름). '비우기' 버튼·새 학생에서 지운다.
+_IMAGE_STATE_NAMES = (
+    "pasted_imgs", "image_files", "image_transcript", "image_previews", "image_verify",
+    "auto_tx_sig", "auto_tx_last", "pii_seen", "image_camera", "image_camera_on", "paste_input",
+    "img_nonce",
+)
+_ZONE_KEY_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+def paste_shim_js(zone_key: str) -> str:
+    """업로더 상자(st.container key=zone_key)에 Ctrl+V 이미지 붙여넣기를 붙이는 보조 스크립트.
+
+    붙여넣은 클립보드 이미지 파일을 그 상자 안 업로더의 input[type=file]에 넣고 change 이벤트를
+    낸다. 외부 호출·저장·로그는 하지 않는다. 페이지에 상자가 여러 개면 붙여넣은 곳(포커스·클릭·
+    마우스가 올라간 상자)만 대상으로 하고, 다른 입력칸에 커서가 있으면 건드리지 않는다.
+    """
+    if not _ZONE_KEY_RE.match(zone_key or ""):
+        raise ValueError("zone_key")
+    zone_cls = f"st-key-{zone_key}"
+    return (
+        "<script>(function(){"
+        "var w=window;"
+        "w.__lpPasteZones=w.__lpPasteZones||{};"
+        f"w.__lpPasteZones['{zone_cls}']=1;"
+        "if(w.__lpPasteShim)return;"
+        "w.__lpPasteShim=1;"
+        "var last=null;"
+        "function zoneOf(el){"
+        " while(el&&el!==document){"
+        "  if(el.classList){for(var z in w.__lpPasteZones){if(el.classList.contains(z))return el;}}"
+        "  el=el.parentNode;}"
+        " return null;}"
+        "function fileInput(zone){"
+        " return zone.querySelector('[data-testid=\"stFileUploaderDropzoneInput\"]')"
+        "||zone.querySelector('[data-testid=\"stFileUploader\"] input[type=\"file\"]')"
+        "||zone.querySelector('input[type=\"file\"]');}"
+        "function editable(el){"
+        " if(!el)return false;var t=(el.tagName||'').toLowerCase();"
+        " return t==='input'||t==='textarea'||!!el.isContentEditable;}"
+        "function remember(e){var z=zoneOf(e.target);if(z)last=z;}"
+        "document.addEventListener('pointerdown',remember,true);"
+        "document.addEventListener('mouseover',remember,true);"
+        "document.addEventListener('paste',function(e){"
+        " if(e.defaultPrevented)return;"
+        " var cd=e.clipboardData;if(!cd||!cd.files||!cd.files.length)return;"
+        " var imgs=[];for(var i=0;i<cd.files.length;i++){var f=cd.files[i];"
+        "  if(f&&/^image\\/(png|jpeg|webp)$/.test(f.type))imgs.push(f);}"
+        " if(!imgs.length)return;"
+        " var act=document.activeElement;"
+        " var zone=zoneOf(e.target)||zoneOf(act);"
+        " if(!zone){"
+        "  if(editable(act))return;"
+        "  if(last&&document.body.contains(last))zone=last;"
+        "  else{var all=[];for(var z in w.__lpPasteZones){"
+        "   var n=document.getElementsByClassName(z);for(var j=0;j<n.length;j++)all.push(n[j]);}"
+        "   if(all.length===1)zone=all[0];}"
+        " }"
+        " if(!zone)return;"
+        " var input=fileInput(zone);"
+        " if(!input||input.disabled)return;"
+        " var dt=new DataTransfer();var stamp=Date.now();"
+        " for(var k=0;k<imgs.length;k++){var g=imgs[k];"
+        "  var ext=g.type==='image/jpeg'?'jpg':(g.type==='image/webp'?'webp':'png');"
+        "  dt.items.add(new File([g],'캡처_'+stamp+'_'+(k+1)+'.'+ext,{type:g.type}));"
+        "  if(!input.multiple)break;}"
+        " input.files=dt.files;"
+        " input.dispatchEvent(new Event('change',{bubbles:true}));"
+        " e.preventDefault();"
+        "});"
+        "})();</script>"
+    )
+
+
+def _render_paste_shim(zone_key: str) -> None:
+    """보조 스크립트를 넣는다. st.html(JS 허용)이 없거나 실패하면 조용히 건너뛴다(대체: 붙여넣기 칸)."""
+    try:
+        st.html(paste_shim_js(zone_key), unsafe_allow_javascript=True)
+    except Exception:
+        pass
 
 
 class _PastedFile:
@@ -1106,21 +1206,27 @@ class _PastedFile:
         return self._data
 
 
-def _pasted_sources(prefix: str, consent: bool) -> list:
-    """Ctrl+V 붙여넣기(채팅 입력창 방식) 이미지 목록. 세션에만 보관한다.
+def _img_widget_key(prefix: str, name: str) -> str:
+    """업로더·카메라 위젯 key. '비우기'·새 학생 때 번호를 바꿔 브라우저에 남은 파일까지 비운다."""
+    ss = st.session_state
+    g = int(ss.get(IMG_NONCE_KEY, 0) or 0)
+    loc = int(ss.get(f"{prefix}img_nonce", 0) or 0)
+    base = f"{prefix}{name}"
+    return base if (g, loc) == (0, 0) else f"{base}_{g}_{loc}"
 
-    st.file_uploader는 붙여넣기를 지원하지 않지만 st.chat_input(accept_file)은 지원한다.
-    컨테이너 안에 두면 화면 하단 고정이 아니라 그 자리에 그려진다.
+
+def _pasted_sources(prefix: str, consent: bool) -> list:
+    """대체 붙여넣기(채팅 입력창 방식, Ctrl+V → Enter) 이미지 목록. 세션에만 보관한다.
+
+    st.chat_input(accept_file)은 붙여넣기를 스스로 지원한다. 위 상자 붙여넣기가 안 되는
+    브라우저를 위한 대체 수단이라 접힌 '붙여넣기가 안 될 때' 안에 둔다.
     """
     key = f"{prefix}pasted_imgs"
     store: list = st.session_state.setdefault(key, [])
-    with st.container():
-        st.caption(
-            "📋 **붙여넣기**: 아래 입력칸을 클릭하고 **Ctrl+V**(캡처 이미지) → **Enter** 하면 "
-            "추가됩니다. (파일 업로드와 같이 쓸 수 있음)"
-        )
+    with st.expander("붙여넣기가 안 될 때", expanded=False):
+        st.caption("아래 칸을 클릭하고 **Ctrl+V** 를 누른 다음 **Enter** 를 누르세요.")
         value = st.chat_input(
-            "여기 클릭 후 Ctrl+V → Enter (이미지 붙여넣기)",
+            "여기 클릭 → Ctrl+V → Enter",
             accept_file="multiple",
             file_type=list(ALLOWED_EXTENSIONS),
             key=f"{prefix}paste_input",
@@ -1131,32 +1237,147 @@ def _pasted_sources(prefix: str, consent: bool) -> list:
             if len(store) >= 10:
                 break
             store.append(_PastedFile(f"붙여넣기_{len(store) + 1}_{f.name}", f.getvalue()))
-    if store:
-        st.caption(f"붙여넣은 이미지 {len(store)}개 포함됨")
-        if st.button("붙여넣은 이미지 비우기", key=f"{prefix}paste_clear"):
-            store.clear()
-            st.rerun()
     return list(store) if consent else []
 
 
 def _image_sources(prefix: str, consent: bool, img_files) -> list:
-    """업로드 파일 + (켜져 있으면) 카메라 사진 1장."""
+    """업로드 파일 + 대체 붙여넣기 + (켜져 있으면) 카메라 사진 1장."""
     files = list(img_files or [])
     files.extend(_pasted_sources(prefix, consent))
     if st.toggle(
         "📷 휴대폰·웹캠으로 바로 찍기",
         key=f"{prefix}image_camera_on",
         disabled=not consent,
-        help="카메라 사진도 원본 그대로 전송되므로 이름 등을 가린 상태로 찍어 주세요.",
+        help="카메라 사진도 그대로 전송되므로 이름 등을 가린 상태로 찍어 주세요.",
     ):
         shot = st.camera_input(
             "문서를 화면에 가득 차게 찍어 주세요",
-            key=f"{prefix}image_camera",
+            key=_img_widget_key(prefix, "image_camera"),
             disabled=not consent,
         )
         if shot is not None:
             files.append(shot)
     return files
+
+
+def sources_sig(sources) -> str:
+    """넣은 그림 묶음의 서명: 정렬된 (이름, 크기, 내용 해시)의 SHA-256. 없으면 ''."""
+    items = sorted(
+        (
+            str(getattr(f, "name", "")),
+            int(getattr(f, "size", 0) or 0),
+            hashlib.sha256(f.getvalue()).hexdigest(),
+        )
+        for f in (sources or [])
+    )
+    if not items:
+        return ""
+    return hashlib.sha256(repr(items).encode("utf-8")).hexdigest()
+
+
+def _on_img_consent(widget_key: str) -> None:
+    """동의 체크 값을 세션 전체(모든 그림 입력 화면)에 공유한다."""
+    st.session_state[IMG_CONSENT_SESSION_KEY] = bool(st.session_state.get(widget_key))
+
+
+def _clear_image_state(prefix: str) -> None:
+    """on_click: 이 화면의 그림·붙여넣기 목록·읽은 글·미리보기·서명·전처리 캐시를 모두 지운다.
+
+    업로더 key 번호를 바꿔 브라우저에 남아 있는 파일 목록까지 비운다. 동의는 그대로 둔다.
+    """
+    ss = st.session_state
+    nonce = int(ss.get(f"{prefix}img_nonce", 0) or 0) + 1
+    for name in _IMAGE_STATE_NAMES:
+        ss.pop(f"{prefix}{name}", None)
+    for key in list(ss.keys()):
+        if isinstance(key, str) and key.startswith(
+            (f"{prefix}image_files_", f"{prefix}image_camera_")
+        ):
+            ss.pop(key, None)
+    ss.pop(IMAGE_PARTS_CACHE_KEY, None)
+    ss[f"{prefix}img_nonce"] = nonce
+
+
+def transcript_shows_pii(text: str) -> bool:
+    """읽은 글에 이름·학번·학교명 등이 보이면 True(그림이 가려지지 않았다는 신호)."""
+    text = text or ""
+    if not text.strip():
+        return False
+    if any(r["kind"] in _PII_SEEN_KINDS for r in scan_identifying_risks(text)):
+        return True
+    words = [w for w, _ in (globals().get("mask_map") or []) if isinstance(w, str)]
+    return any(len(w) >= 2 and w in text for w in words)
+
+
+def _history_safe(text: str) -> str:
+    """이력에는 가린 글만 남긴다(등록 단어 + 자동 탐지, 자동 마스킹 설정과 무관하게 항상)."""
+    base = list(globals().get("mask_map") or [])
+    try:
+        mmap, _ = extend_mask_map([text or ""], base, True)
+        return apply_mask(text or "", mmap)
+    except Exception:
+        return ""
+
+
+def _run_transcribe(prefix: str, api_key: str, sources, what: str, *, force: bool) -> bool:
+    """그림 글자 읽기 1회. force=False는 자동(세션 상한 계산), True는 교사가 누른 버튼.
+
+    서명(auto_tx_sig)은 호출하는 쪽이 호출 '전에' 저장한다(실패해도 같은 그림으로 다시 부르지 않음).
+    """
+    ss = st.session_state
+    k = lambda name: f"{prefix}{name}"  # noqa: E731
+    if not force:
+        ss[AUTO_TX_COUNT_KEY] = int(ss.get(AUTO_TX_COUNT_KEY, 0) or 0) + 1
+    try:
+        parts, previews = _image_parts(sources)
+        with st.spinner("그림에서 글자를 읽는 중…"):
+            transcript = transcribe_images_with_gemini(parts, api_key)
+        note_ai_ok()
+        # 전사본 text_area(key=...image_transcript)보다 먼저 실행되므로 값 지정이 허용된다.
+        ss[k("image_transcript")] = transcript
+        ss[k("auto_tx_last")] = transcript
+        ss[k("image_previews")] = previews
+        ss.pop(k("image_verify"), None)
+        # 이력에는 가린 글만 남긴다(원문 전사본 미보관).
+        record_history(f"이미지 글자 읽기({what})", _history_safe(transcript))
+        if transcript_shows_pii(transcript):
+            ss[k("pii_seen")] = True
+            ss[AUTO_TX_OFF_KEY] = True
+        else:
+            ss.pop(k("pii_seen"), None)
+        return True
+    except GeminiCreditError as e:
+        st.error(f"❌ {safe_error(e, with_type=False)}")
+    except ValueError as e:
+        st.error(f"❌ {safe_error(e, with_type=False)}")
+    except Exception as e:
+        st.error(ai_fail_text(e))
+    return False
+
+
+_SUBJECT_LINE_RE = re.compile(r"^\s*(?:\(\d학기\))?[^:\n]{1,25}:", re.MULTILINE)
+
+
+def transcript_summary(text: str) -> tuple[int, int, int]:
+    """(과목 수, 글자 수, ⟦?⟧ 개수). 과목 구분이 없으면 과목 수는 0."""
+    text = text or ""
+    return len(_SUBJECT_LINE_RE.findall(text)), len(text.strip()), count_uncertain(text)
+
+
+def _render_thumbnails(sources) -> None:
+    """넣은 그림 작은 미리보기 + 장수 안내."""
+    st.success(f"✅ 그림 {len(sources)}장 들어갔습니다")
+    cols = st.columns(min(len(sources), 5))
+    for i, f in enumerate(sources[:10]):
+        with cols[i % len(cols)]:
+            name = str(getattr(f, "name", ""))
+            if mime_for_name(name).startswith("image/"):
+                try:
+                    st.image(f.getvalue(), caption=name, width=120)
+                    continue
+                except Exception:
+                    pass
+            st.caption(f"📄 {name}")
 
 
 def render_image_input(
@@ -1165,94 +1386,149 @@ def render_image_input(
     what: str = "학생부",
     run_label: str = RUN_REVIEW_LABEL,
 ) -> str:
-    """동의 → 업로드(또는 카메라) → 글자 읽기 → 미리보기·읽어 낸 글 편집 → (선택) 원본과 다시 맞춰 보기.
+    """① 먼저 확인(동의) → ② 그림 넣기(Ctrl+V·끌어다 놓기·카메라) → 자동 글자 읽기 → 읽은 글 편집.
 
     읽어 낸 글(교사가 고친 텍스트)을 돌려준다. prefix로 위젯·결과 세션 키를 구분해
     모드1(학생부, prefix "")과 모드2(자기평가서 "eval_", 수행평가 자료 "act_")가 같은
     파이프라인을 공유한다. 전처리 캐시·결과는 세션에만 두며 '모두 지우기'로 지워진다.
-    동의 체크박스는 항상 보이며(위험 요약 3줄 바로 아래), 전체 안내는 '자세히'에 둔다.
+    동의는 세션에 한 번만 받고(IMG_CONSENT_SESSION_KEY), 동의 전에는 모든 입력이 잠긴다.
     """
+    ss = st.session_state
     k = lambda name: f"{prefix}{name}"  # noqa: E731
+
+    st.markdown("##### ① 먼저 확인")
     st.warning(IMAGE_CONSENT_SHORT)
     with st.expander("자세히", expanded=False):
         st.markdown(IMAGE_CONSENT_NOTICE)
+    # 값만 세션 전체에서 공유한다(위젯 생성 전이라 값 지정이 허용된다).
+    ss[k("image_consent")] = bool(ss.get(IMG_CONSENT_SESSION_KEY, False))
     consent = st.checkbox(
-        "위 내용을 확인했으며, 이름·학번·학교명 등을 검게 가린 이미지만 올리겠습니다.",
+        IMAGE_CONSENT_LABEL,
         key=k("image_consent"),
+        on_change=_on_img_consent,
+        args=(k("image_consent"),),
     )
-    st.caption(CAPTURE_HINT)
-    img_files = st.file_uploader(
-        f"{what} 캡처·사진(png·jpg·webp) 또는 스캔 PDF — 최대 10개, 파일당 15MB, 합계 18MB",
-        type=list(ALLOWED_EXTENSIONS),
-        accept_multiple_files=True,
-        key=k("image_files"),
-        disabled=not consent,
-    )
-    sources = _image_sources(prefix, consent, img_files)
-    if not consent:
-        st.caption("☝️ 위 안내에 동의하면 파일을 올릴 수 있습니다.")
 
-    if st.button(
-        TRANSCRIBE_LABEL,
-        key=f"btn_{prefix}transcribe" if prefix else "btn_transcribe",
-        width="stretch",
-        disabled=not (consent and sources),
-    ):
+    st.markdown("##### ② 그림 넣기")
+    if not consent:
+        st.info("☝️ 먼저 ①을 체크해 주세요")
+    st.markdown(CAPTURE_HINT)
+    with st.container(key=f"{prefix}img_zone", border=True):
+        st.markdown("📋 **이 상자 안을 한 번 클릭하고 Ctrl + V**")
+        img_files = st.file_uploader(
+            f"{what} 캡처·사진(png·jpg·webp) 또는 스캔 PDF — 최대 10개, 파일당 15MB, 합계 18MB",
+            type=list(ALLOWED_EXTENSIONS),
+            accept_multiple_files=True,
+            key=_img_widget_key(prefix, "image_files"),
+            disabled=not consent,
+        )
+        _render_paste_shim(f"{prefix}img_zone")
+    sources = _image_sources(prefix, consent, img_files)
+    if consent and sources:
+        _render_thumbnails(sources)
+
+    # ── 자동 글자 읽기: 새 그림 묶음마다 1번(호출 전에 서명 저장 → 실패해도 반복 호출 없음) ──
+    sig = sources_sig(sources) if (consent and sources) else ""
+    has_tx = k("image_transcript") in ss
+    edited = has_tx and ss.get(k("image_transcript")) != ss.get(k("auto_tx_last"))
+    pending = bool(sig) and sig != ss.get(k("auto_tx_sig"))
+    block = ""
+    if pending:
+        if not api_key.strip():
+            block = "nokey"
+        elif ss.get(AUTO_TX_OFF_KEY):
+            block = "pii"
+        elif int(ss.get(AUTO_TX_COUNT_KEY, 0) or 0) >= AUTO_TX_LIMIT:
+            block = "limit"
+        elif edited:
+            block = "edited"
+        else:
+            ss[k("auto_tx_sig")] = sig
+            _run_transcribe(prefix, api_key, sources, what, force=False)
+            pending = False
+    if block == "nokey":
+        st.warning(f"⚠️ 그림을 자동으로 읽지 못했어요. {AI_OFF_MESSAGE}")
+    elif block == "pii":
+        st.info("이 접속에서는 자동 읽기를 멈췄어요. 이름을 가렸는지 확인한 뒤 아래 버튼을 눌러 주세요.")
+    elif block == "limit":
+        st.info(f"자동 읽기({AUTO_TX_LIMIT}번)를 다 썼어요. 이제는 아래 버튼을 눌러 읽어 주세요.")
+    elif block == "edited":
+        st.info(
+            "새 그림이 들어왔지만, 직접 고친 글을 지키려고 자동으로 읽지 않았어요. "
+            f"새 그림을 읽으려면 '{TRANSCRIBE_NEW_LABEL}'을 누르세요."
+        )
+
+    has_tx = k("image_transcript") in ss
+    if pending and has_tx:
+        label = TRANSCRIBE_NEW_LABEL
+    elif has_tx:
+        label = TRANSCRIBE_LABEL
+    else:
+        label = TRANSCRIBE_FIRST_LABEL
+    c_run, c_clear = st.columns([3, 2])
+    with c_run:
+        clicked = st.button(
+            label,
+            key=f"btn_{prefix}transcribe" if prefix else "btn_transcribe",
+            width="stretch",
+            disabled=not (consent and sources),
+        )
+    with c_clear:
+        st.button(
+            IMAGE_CLEAR_LABEL,
+            key=f"btn_{prefix}image_clear",
+            width="stretch",
+            on_click=_clear_image_state,
+            args=(prefix,),
+            disabled=not (sources or has_tx or ss.get(k("pasted_imgs"))),
+        )
+    if clicked:
         if not api_key.strip():
             st.warning(f"⚠️ {AI_OFF_MESSAGE}")
         else:
-            try:
-                parts, previews = _image_parts(sources)
-                with st.spinner(f"이미지에서 글자를 읽는 중… ({AI_MODEL})"):
-                    transcript = transcribe_images_with_gemini(parts, api_key)
-                note_ai_ok()
-                # 전사본 text_area(key=...image_transcript)보다 먼저 실행되므로 값 지정이 허용된다.
-                st.session_state[k("image_transcript")] = transcript
-                st.session_state[k("image_previews")] = previews
-                st.session_state.pop(k("image_verify"), None)
-                record_history(f"이미지 글자 읽기({what})", transcript)
-            except GeminiCreditError as e:
-                st.error(f"❌ {safe_error(e, with_type=False)}")
-            except ValueError as e:
-                st.error(f"❌ {safe_error(e, with_type=False)}")
-            except Exception as e:
-                st.error(ai_fail_text(e))
+            ss[k("auto_tx_sig")] = sig
+            _run_transcribe(prefix, api_key, sources, what, force=True)
     render_action_status(
         api_key,
-        need="" if (consent and sources) else "동의 체크 후 이미지를 올리면 실행할 수 있습니다",
+        need="" if (consent and sources) else "①을 체크하고 그림을 넣으면 읽을 수 있습니다",
     )
+    if ss.get(k("pii_seen")):
+        st.error(PII_SEEN_MESSAGE)
 
-    if k("image_transcript") not in st.session_state:
+    st.caption("⬇️ 읽은 글이 아래에 나옵니다. 틀린 글자는 직접 고치세요.")
+    if k("image_transcript") not in ss:
         return ""
 
-    col_img, col_txt = st.columns(2)
-    with col_img:
-        st.markdown("**원본 이미지**")
-        for name, data in st.session_state.get(k("image_previews"), []):
-            if data:
-                st.image(data, caption=name, width="stretch")
-            else:
-                st.caption(f"📄 {name} (PDF — 미리보기 없음)")
-    with col_txt:
-        st.markdown("**읽어 낸 글 (이미지와 비교해 직접 고칠 수 있습니다)**")
-        transcript = normalize_input(st.text_area(
-            "읽어 낸 글",
-            key=k("image_transcript"),
-            height=420,
-            label_visibility="collapsed",
-        ))
-
-    n_unsure = count_uncertain(transcript)
+    n_subj, n_chars, n_unsure = transcript_summary(str(ss.get(k("image_transcript")) or ""))
+    subj = f"과목 {n_subj}개 · " if n_subj else ""
+    line = f"읽은 글: {subj}{n_chars}자 · 읽기 불확실 {UNCERTAIN_MARK} {n_unsure}개"
     if n_unsure:
         st.warning(
-            f"⚠️ 읽기 불확실한 글자 {UNCERTAIN_MARK} **{n_unsure}개**가 남아 있습니다. "
-            f"이미지와 비교해 고친 뒤 {run_label}을(를) 누르세요."
+            f"⚠️ {line} — {UNCERTAIN_MARK} 자리를 그림과 비교해 고친 뒤 {run_label}을(를) 누르세요."
         )
-    elif transcript.strip():
-        st.caption(f"✅ 읽기 불확실 표시({UNCERTAIN_MARK}) 없음 — 그래도 원본과 한 번 비교해 주세요.")
+    else:
+        st.caption(f"✅ {line} — 그래도 그림과 한 번 비교해 주세요.")
+
+    with st.expander("📝 읽은 글 보기·고치기", expanded=bool(n_unsure)):
+        col_img, col_txt = st.columns(2)
+        with col_img:
+            st.markdown("**넣은 그림**")
+            for name, data in ss.get(k("image_previews"), []):
+                if data:
+                    st.image(data, caption=name, width="stretch")
+                else:
+                    st.caption(f"📄 {name} (PDF — 미리보기 없음)")
+        with col_txt:
+            st.markdown("**읽은 글 (그림과 비교해 직접 고칠 수 있습니다)**")
+            transcript = normalize_input(st.text_area(
+                "읽어 낸 글",
+                key=k("image_transcript"),
+                height=420,
+                label_visibility="collapsed",
+            ))
     st.caption(
-        "ℹ️ 읽어 낸 글은 원문의 오탈자·띄어쓰기를 고치지 않고 그대로 옮기도록 요청합니다. "
-        f"아래 {run_label}은(는) 이 글을 그대로 씁니다(개인정보 자동 마스킹 적용)."
+        "ℹ️ 읽은 글은 원문의 오탈자·띄어쓰기를 고치지 않고 그대로 옮기도록 요청합니다. "
+        f"아래 {run_label}은(는) 이 글을 그대로 씁니다(이름 등은 자동으로 가려서 보냄)."
     )
 
     # 대조 검증: 이미지는 마스킹할 수 없어 그대로 가지만, 전사본 텍스트는 마스킹해 보낸다.
@@ -1269,7 +1545,7 @@ def render_image_input(
     ):
         try:
             parts, _ = _image_parts(sources)
-            with st.spinner(f"이미지와 읽어 낸 글을 맞춰 보는 중… ({AI_MODEL})"):
+            with st.spinner("그림과 읽은 글을 맞춰 보는 중…"):
                 st.session_state[k("image_verify")] = verify_transcription_with_gemini(
                     parts, transcript, api_key, verify_map
                 )
@@ -2557,7 +2833,7 @@ def render_guide() -> None:
         "| **docx** | 생기부·자기평가서·예시 세특 | Word 문서 |\n"
         f"| **pdf** | 생기부·자기평가서 | 텍스트형은 바로 읽음 · 스캔본은 **'{IMAGE_INPUT_METHOD}'** |\n"
         "| **png / jpg / webp** | 생기부·자기평가서·수행평가 자료 | "
-        f"**'{IMAGE_INPUT_METHOD}'**로 올림 · 캡처는 붙여넣기 칸에 **Ctrl+V** · 이름 등은 미리 검게 가림 |\n"
+        f"**'{IMAGE_INPUT_METHOD}'**로 올림 · 캡처는 그림 넣는 상자에 **Ctrl+V** · 이름 등은 미리 검게 가림 |\n"
         "| **json** | 작업 파일 | 이 앱에서 내려받은 파일만 불러오기 가능 |\n"
         "| **xlsx / csv** | 반 전체 명렬표 · 엑셀 자기평가서 | **단독으로 1개만** 업로드 · 1열은 이름, 나머지 열은 내용 |"
     )
@@ -2603,11 +2879,11 @@ def render_guide() -> None:
             "- **철자가 같은 표현만** 가려집니다. 애칭·별칭(예: '길동이')은 따로 등록해 주세요.\n"
             "- 실행 전 **📤 실제로 전송되는 텍스트** 미리보기에서 무엇이 나가는지 확인할 수 있습니다."
         )
-    with st.expander("이미지로 읽기는 안전한가요?"):
+    with st.expander(f"'{IMAGE_INPUT_METHOD}'는 안전한가요?"):
         st.markdown(
-            "- 화면 캡처(**Win+Shift+S**)는 저장하지 않고 **붙여넣기 입력칸을 클릭 → Ctrl+V → Enter**로 "
-            "바로 올릴 수 있습니다(파일 업로더 자체는 Ctrl+V 미지원).\n"
-            "- 이미지는 **마스킹할 수 없어 원본 그대로** 전송됩니다.\n"
+            "- 화면 캡처(**Win+Shift+S**)는 저장하지 않고 **그림 넣는 상자 안을 클릭 → Ctrl+V**로 바로 "
+            "넣을 수 있습니다. 넣으면 글자를 자동으로 읽습니다.\n"
+            "- 그림은 **넣는 즉시 가려지지 않은 그대로** 전송됩니다.\n"
             "- 올리기 전에 이름·학번·학교명·사진·서명을 **검은 사각형으로 완전히 가려** 주세요"
             "(흐림·모자이크는 읽힐 수 있음).\n"
             "- 읽어 낸 글로 검토할 때는 텍스트 마스킹이 적용되지만, "
@@ -4016,6 +4292,8 @@ def new_student_keep_keys() -> frozenset:
         "review_input_method", "eval_input_method", "activity_input_method",
         "act_sec_import_method", "act_sec_club_type", "dual_draft", "draft_subject",
         "batch_send_preview",
+        # 그림 넣기: 세션 동의(학생이 바뀌어도 같은 교사)·자동 읽기 횟수/중단 표시·업로더 번호.
+        IMG_CONSENT_SESSION_KEY, AUTO_TX_COUNT_KEY, AUTO_TX_OFF_KEY, IMG_NONCE_KEY,
     })
 
 
@@ -4035,6 +4313,9 @@ def new_student_session() -> None:
     for k in list(ss.keys()):
         if k not in keep:
             del ss[k]
+    # 그림·읽은 글·서명·붙여넣기 목록은 위에서 지워진다. 업로더 key 번호를 바꿔 브라우저에 남은
+    # 이전 학생 그림 파일까지 비운다(동의는 유지).
+    ss[IMG_NONCE_KEY] = int(ss.get(IMG_NONCE_KEY, 0) or 0) + 1
     ss[NEW_STUDENT_DONE_KEY] = True
 
 
@@ -4596,7 +4877,7 @@ def render_activity_import(target_key: str, target_label: str) -> None:
             [EVAL_FILE_METHOD, EVAL_IMAGE_METHOD],
             horizontal=True,
             key="act_sec_import_method",
-            help="파일: PDF·한글·워드·텍스트 / 이미지로 읽기: 캡처·사진·스캔본",
+            help="파일: PDF·한글·워드·텍스트 / 화면 캡처·사진: 캡처·사진·스캔본",
         )
         text = ""
         if method == EVAL_IMAGE_METHOD:
@@ -5867,7 +6148,7 @@ if mode == MODE_REVIEW:
             horizontal=True,
             key="review_input_method",
             help="파일: 한글·워드·PDF·텍스트(여러 개 가능) 또는 반 전체 명렬표 엑셀·CSV 1개 / "
-            "붙여넣기: 글을 직접 붙여넣기 / 이미지로 읽기: 캡처·사진·스캔본",
+            "붙여넣기: 글을 직접 붙여넣기 / 화면 캡처·사진: 캡처·사진·스캔본",
         )
 
     input_text = ""
@@ -6809,7 +7090,7 @@ else:
             [EVAL_FILE_METHOD, EVAL_IMAGE_METHOD],
             horizontal=True,
             key="activity_input_method",
-            help="파일: PDF·한글·워드·텍스트 / 이미지로 읽기: 캡처·사진·스캔본",
+            help="파일: PDF·한글·워드·텍스트 / 화면 캡처·사진: 캡처·사진·스캔본",
         )
         activity_file = None
         activity_raw, activity_err = "", ""
@@ -6943,7 +7224,7 @@ else:
             [EVAL_FILE_METHOD, EVAL_IMAGE_METHOD],
             horizontal=True,
             key="eval_input_method",
-            help="파일: 한글·워드·PDF·텍스트(여러 개 가능) 또는 엑셀·CSV 1개 / 이미지로 읽기: 캡처·사진·스캔본(1명분)",
+            help="파일: 한글·워드·PDF·텍스트(여러 개 가능) 또는 엑셀·CSV 1개 / 화면 캡처·사진: 캡처·사진·스캔본(1명분)",
         )
     eval_image_text = ""
     if eval_method == EVAL_IMAGE_METHOD:
