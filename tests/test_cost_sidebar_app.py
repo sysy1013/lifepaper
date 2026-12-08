@@ -85,7 +85,7 @@ def _gen(at):
     at.text_input(key="major").input("화학공학과").run()
     at.text_area(key="performance_text").input(PERF).run()
     for cb in at.checkbox:
-        if "위험 신호를 확인했고" in str(cb.label) and not cb.value:
+        if "이대로 AI에 보냅니다" in str(cb.label) and not cb.value:
             cb.check()
     at.run()
     assert COST_LINE not in _sidebar_captions(at)  # 호출 전에는 비용 줄 없음

@@ -78,7 +78,7 @@ def _mode2(at):
 def _ack_all(at):
     """현재 화면의 위험 신호 확인 체크를 모두 켠다(게이트 대상 본문이 있을 때)."""
     for cb in at.checkbox:
-        if "위험 신호를 확인했고" in str(cb.label) and not cb.value:
+        if "이대로 AI에 보냅니다" in str(cb.label) and not cb.value:
             cb.check()
     at.run()
 
@@ -281,7 +281,7 @@ def test_self_eval_image_feeds_draft(make_app, monkeypatch):
 
     _run(at, go)
     assert not at.exception
-    assert any("읽어 낸 글을 자기평가서로" in str(s.value) for s in at.success)
+    assert any("그림에서 읽은 글을 자기평가서로" in str(s.value) for s in at.success)
     assert "교사 수정" in seen["self_eval"]  # 편집한 전사본이 초안 경로로 간다
     assert at.session_state["draft_text"]
     # 모두 지우기로 이미지 관련 세션 키가 사라진다.
@@ -305,7 +305,7 @@ def test_self_eval_image_transcribe_failure(make_app, monkeypatch):
 
     _run(at, go)
     assert not at.exception
-    assert any("AI 응답을 받지 못했어요" in str(e.value) for e in at.error)
+    assert any("읽지 못했어요" in str(e.value) for e in at.error)
     assert "eval_image_transcript" not in state_keys(at)
 
 

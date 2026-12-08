@@ -626,7 +626,7 @@ def test_app_seteuk_fix_loop_and_notice(fake_llm, monkeypatch):
         at.run()
         at.text_area(key="performance_text").input("통계 자료를 분석함.").run()
         for cb in at.checkbox:
-            if "위험 신호를 확인했고" in str(cb.label) and not cb.value:
+            if "이대로 AI에 보냅니다" in str(cb.label) and not cb.value:
                 cb.check()
         at.run()
         next(b for b in at.button if "초안 생성" in str(b.label)).click().run()

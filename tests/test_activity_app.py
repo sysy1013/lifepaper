@@ -234,7 +234,7 @@ def test_gate_blocks_when_risk(make_app, monkeypatch):
             "수원시 장안구 하천 정화 활동을 학급 회의에서 계획함."
         ).run()
         assert _btn(at, "초안 생성").disabled
-        cb = next(c for c in at.checkbox if "위험 신호를 확인했고" in str(c.label))
+        cb = next(c for c in at.checkbox if "이대로 AI에 보냅니다" in str(c.label))
         assert cb.key == "act_sec_risk_ack"
         cb.check().run()
         assert not _btn(at, "초안 생성").disabled

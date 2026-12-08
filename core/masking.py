@@ -215,6 +215,23 @@ _TITLE_STOPWORDS = frozenset(
 )
 
 
+# '학생 박서연은', 'OOO 학생 박서연은'처럼 '학생' 뒤에 오는 3자 이름(닫힌 성씨 목록만).
+# 조사가 바로 붙은 형태만 본다('학생 이해를 돕기'·'학생 정보를'은 뒤에 조사가 없어 걸리지 않음).
+# 거부 조건은 'OOO 학생' 목록 밖 후보와 같은 _open_title_name_ok(조사·어미·교과 용어·집단 낱말 끝)를 쓴다.
+_NAME_AFTER_TITLE_PATTERN = re.compile(
+    rf"학생\s+([{_SURNAMES}][가-힣]{{2}})"
+    r"(?=(?:은|는|이|가|을|를|의|와|과|도|만|에게|께서)(?![가-힣]))"
+)
+# '학생' 뒤에 조사와 함께 자주 오는 3자 일반 낱말(성씨 글자로 시작) — 이름 후보에서 뺀다.
+_AFTER_TITLE_STOPWORDS = frozenset(
+    {
+        "주도성", "정체성", "성취도", "성취감", "안정감", "이해도", "정확성", "유창성", "전문성",
+        "성실성", "우수성", "유연성", "고유성", "구체성", "한계점", "문제점", "장단점", "공통점",
+        "차이점", "주인공", "구성원", "민주성", "성장기",
+    }
+)
+
+
 def _ambiguous_adnominal(w: str) -> bool:
     """'어려운·외국인·수줍은·도와준'처럼 이름 끝 글자(운·인·은·준)로 끝나는 관형형 낱말인지."""
     if len(w) != 3:
@@ -562,6 +579,11 @@ def _collect_context(norm: str, strong_ctx: set, title_ctx: set, open_title: set
         # 닫힌 목록 성씨 3자는 위 title_ctx가 맡는다(여기는 목록 밖 성씨·복성만).
         if m.group(1) and (len(m.group(1)) == 4 or m.group(1)[0] not in _SURNAMES):
             open_title.add(m.group(1))
+    # '학생 박서연은' — '학생' 뒤 3자 이름. 같은 거부 규칙(_open_title_name_ok)으로 거른다.
+    for m in _NAME_AFTER_TITLE_PATTERN.finditer(norm):
+        w = m.group(1)
+        if w not in _AFTER_TITLE_STOPWORDS:
+            open_title.add(w)
 
 
 def _score_context(strong_ctx: set, title_ctx: set, open_title: set, particle_seen: set) -> dict[str, int]:

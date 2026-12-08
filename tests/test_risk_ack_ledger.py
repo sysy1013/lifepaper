@@ -100,7 +100,7 @@ def test_same_risk_inherited_across_buttons_and_regen(app):
     # 재생성(본문 변경, 같은 위험) → 체크 없이 통과
     _draft(app, RISKY_REGEN)
     assert not any(_disabled(app).values())
-    assert not any("위험 신호를 확인했고" in str(c.label) for c in app.checkbox)
+    assert not any("이대로 AI에 보냅니다" in str(c.label) for c in app.checkbox)
 
 
 # ── 새 위험만 다시 묻고, 표에도 새 항목만 ──
@@ -110,7 +110,7 @@ def test_only_new_risk_is_asked(app):
     _draft(app, RISKY_NEW)
     assert all(_disabled(app).values())
     w = _warnings(app)
-    assert "**1건**" in w and "**2건**" not in w
+    assert "**1개**" in w and "**2개**" not in w
     labels = [str(e.label) for e in app.expander]
     assert any("위험 신호 1건 보기" in lb for lb in labels)
     assert not any("위험 신호 2건 보기" in lb for lb in labels)

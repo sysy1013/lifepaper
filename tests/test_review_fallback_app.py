@@ -185,7 +185,7 @@ def test_image_preprocess_cached_per_session(monkeypatch):
         at.checkbox(key="image_consent").check().run()
         at.file_uploader(key="image_files").set_value(("a.png", png, "image/png")).run()
         # 넣으면 자동으로 읽는다 → 대조 → '다시 읽기'(같은 파일은 전처리 캐시 재사용)
-        _btn(at, "원본과 다시 맞춰 보기").click().run()
+        _btn(at, "그림과 읽은 글 비교하기").click().run()
         at.button(key="btn_transcribe").click().run()
         return at
 

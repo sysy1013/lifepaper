@@ -454,7 +454,7 @@ def _has_btn(at, text) -> bool:
 
 def _ack_all(at):
     for cb in at.checkbox:
-        if "위험 신호를 확인했고" in str(cb.label) and not cb.value:
+        if "이대로 AI에 보냅니다" in str(cb.label) and not cb.value:
             cb.check()
     at.run()
 

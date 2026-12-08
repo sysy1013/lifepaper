@@ -507,6 +507,18 @@ def _is_subject_header(m) -> bool:
     return has_semester or any(stem in name for stem in _SUBJECT_STEMS)
 
 
+def subject_headers(text: str) -> list[str]:
+    """split_by_subject와 같은 규칙으로 인정한 과목 헤더 이름 목록(나온 순서).
+
+    '탐구 주제:' 같은 본문 소제목은 빠진다. 헤더가 1개뿐이어도 그대로 돌려준다(요약 표시용).
+    """
+    return [
+        m.group(1).strip()
+        for m in _SUBJECT_HEADER_RE.finditer(text or "")
+        if _is_subject_header(m)
+    ]
+
+
 def split_by_subject(text: str) -> list[tuple[str, str]]:
     """'과목명: 내용' 형식으로 여러 과목이 붙어 있는 텍스트를 과목별로 분리한다.
 
