@@ -90,14 +90,74 @@ def test_transcript_summary_counts_subjects_like_split_by_subject():
     assert ts("정보: 데이터를 다룸.\n탐구 주제: 정렬 알고리즘\n핵심 개념: 비교")[0] == 1
 
 
-def test_join_transcripts_keeps_order_and_continuation():
+def _join_fn():
     from core.parsing import subject_headers
 
-    ns = _load("_join_transcripts", extra={"subject_headers": subject_headers})
-    join = ns["_join_transcripts"]
+    ns = _load(
+        "_split_mark", "_join_transcripts",
+        extra={"subject_headers": subject_headers, "CONTINUE_MARK": gemini.CONTINUE_MARK},
+    )
+    return ns["_join_transcripts"]
+
+
+def test_join_transcripts_keeps_order_and_continuation():
+    join = _join_fn()
     assert join(["정보: 가.", "수학: 나."]) == "정보: 가.\n\n수학: 나."
-    # 다음 장이 과목명 없이 시작하면 앞 과목에 이어지는 글(빈 줄 없이 줄바꿈)
-    assert join(["정보: 가", "이어지는 글.", ""]) == "정보: 가\n이어지는 글."
+    # 다음 장이 과목명 없이 시작하면(표시가 없어도) 앞 과목 끝에 공백 한 칸으로 잇는다
+    assert join(["정보: 가", "이어지는 글.", ""]) == "정보: 가 이어지는 글."
+
+
+def test_join_continuation_mark_overlap_and_new_block():
+    join = _join_fn()
+    st = {}
+    # [이어짐] 조각은 표시를 떼고 마지막 블록에 붙는다
+    out = join(["국어: 가.\n\n화학Ⅰ: 산화 환원을 탐구하고", "[이어짐] 결과를 정리함."], st)
+    assert out == "국어: 가.\n\n화학Ⅰ: 산화 환원을 탐구하고 결과를 정리함." and st["joined"] == 1
+    assert "[이어짐]" not in out
+    # 과목명으로 시작하면 표시가 있어도 새 블록(과목 머리글을 앞 줄에 묻지 않는다)
+    assert join(["화학Ⅰ: 가.", "[이어짐] 물리학Ⅰ: 나."], st) == "화학Ⅰ: 가.\n\n물리학Ⅰ: 나."
+    assert st["joined"] == 0
+    # 겹쳐 찍힌 줄(앞 조각 마지막 줄 = 새 조각 첫 줄)은 한 번만
+    out = join(["화학Ⅰ: 첫 줄\n겹친 줄", "[이어짐] 겹친 줄\n다음 내용."], st)
+    assert out == "화학Ⅰ: 첫 줄\n겹친 줄 다음 내용." and st["joined"] == 1
+    # 겹친 줄을 빼면 새 과목으로 시작하는 경우는 새 블록
+    assert join(["화학Ⅰ: 가\n끝 줄", "끝 줄\n수학: 나."], st) == "화학Ⅰ: 가\n끝 줄\n\n수학: 나."
+    # 첫 조각(앞 글 없음)은 표시만 뗀다
+    assert join(["[이어짐] 정보: 가."], st) == "정보: 가." and st["joined"] == 0
+
+
+def test_join_then_split_by_subject_gives_one_chemistry_block():
+    from core.parsing import split_by_subject
+
+    join = _join_fn()
+    text = join(["국어: 시를 읽음.\n\n화학Ⅰ: 산화 환원 반응을", "탐구하고 결과를 정리함.\n\n수학: 풂."])
+    segs = split_by_subject(text)
+    assert [s for s, _ in segs] == ["국어", "화학Ⅰ", "수학"]
+    assert dict(segs)["화학Ⅰ"] == "산화 환원 반응을 탐구하고 결과를 정리함."
+
+
+def test_context_tail_is_masked_and_short():
+    from core.masking import apply_mask, extend_mask_map
+    from core.parsing import subject_headers
+
+    ns = _load(
+        "TX_CONTEXT_TAIL_CHARS", "_context_tail",
+        extra={"apply_mask": apply_mask, "subject_headers": subject_headers},
+    )
+    tail_fn = ns["_context_tail"]
+    prev = "국어: " + "가나다 " * 80 + "\n\n화학Ⅰ: 학생 박서연은 산화 환원 반응을 탐구하고"
+    mmap, found = extend_mask_map([prev], [])
+    assert "박서연" in found
+    tail = tail_fn(prev, mmap)
+    assert "박서연" not in tail and "《비공개" in tail
+    assert "(마지막 과목: 화학Ⅰ)" in tail and tail.endswith("탐구하고")
+    assert len(tail) <= ns["TX_CONTEXT_TAIL_CHARS"] + 30
+    assert tail_fn("", mmap) == ""
+    # 자른 자리가 가림 표시 중간이면 반쪽 표시를 남기지 않는다
+    prev2 = "정보: 박서연 " + "라" * 196
+    m2 = [("박서연", "《비공개1》")]
+    t2 = tail_fn(prev2, m2)
+    assert "비공개" not in t2 and "》" not in t2 and "박서" not in t2
 
 
 def test_prompts_uncertain_mark_and_transcribe_rules():
@@ -119,6 +179,11 @@ def test_prompts_uncertain_mark_and_transcribe_rules():
     assert "학년 표기 줄·문서 제목 줄도 옮기지 않는다" in p
     assert "틀린 듯한 글자도 바르게 고쳐 읽지 말고 보이는 대로" in p
     assert "앞 장에서 이어지는 과목은 과목명을 다시 쓰지 말고" not in p
+    # 한 장씩 읽을 때의 앞 장 문맥 규칙도 규칙 8과 같은 기준(과목명 유무·겹친 줄 한 번만)
+    c = gemini.TRANSCRIBE_CONTEXT_RULE
+    assert gemini.CONTINUE_MARK == "[이어짐]" and gemini.CONTINUE_MARK in c
+    assert "과목명이 보이지 않으면" in c and "과목명이 보이면 새 과목 블록" in c
+    assert "겹쳐 찍힌 줄은 한 번만" in c and "문맥 자체는 출력하지 않는다" in c
 
 
 def test_clear_keep_keys_hold_limits_not_consent():
@@ -222,11 +287,12 @@ def _in_root(fn):
 @pytest.fixture
 def calls(monkeypatch):
     """가짜 글자 읽기. replies가 있으면 호출 순서대로 꺼내 쓰고, 없으면 reply."""
-    rec = {"n": 0, "reply": "정보: 본문을 읽음.", "replies": [], "fail": False, "parts": []}
+    rec = {"n": 0, "reply": "정보: 본문을 읽음.", "replies": [], "fail": False, "parts": [], "ctx": []}
 
     def fake(parts, key, **kw):
         rec["n"] += 1
         rec["parts"].append(len(list(parts)))
+        rec["ctx"].append(kw.get("context_tail"))
         if rec["fail"]:
             raise ConnectionError("down")
         if rec["replies"]:
@@ -383,6 +449,43 @@ def test_incremental_auto_reads_only_new_files_in_order(make_app, calls):
     _upload(at, _c(), _a(), _b())
     assert calls["n"] == 3 and calls["parts"] == [1, 1, 1]
     assert at.session_state["image_transcript"] == "국어: 다를 씀.\n\n정보: 가를 읽음.\n\n수학: 나를 풂."
+
+
+def test_page_break_subject_joined_with_masked_context(make_app, calls):
+    # 2쪽 끝~3쪽 첫머리로 넘어간 화학Ⅰ: 두 장을 함께 넣으면 한 장씩 읽되 앞 장 끝을 문맥으로 보낸다
+    calls["replies"] = [
+        "국어: 시를 읽음.\n\n화학Ⅰ: 학생 박서연은 산화 환원 반응을",
+        "[이어짐] 탐구하고 결과를 정리함.\n\n수학: 풂.",
+    ]
+    at = make_app()
+    _image_mode(at)
+    _consent(at)
+    _upload(at, _a(), _b())
+    assert not at.exception
+    assert calls["n"] == 2 and calls["parts"] == [1, 1]
+    # 첫 그림은 문맥 없이(예전과 같음), 둘째 그림은 가린 꼬리를 함께
+    assert calls["ctx"][0] is None
+    ctx = calls["ctx"][1]
+    assert ctx and "화학Ⅰ" in ctx and "산화 환원 반응을" in ctx
+    assert "박서연" not in ctx and "《비공개" in ctx
+    tx = at.session_state["image_transcript"]
+    assert tx == "국어: 시를 읽음.\n\n화학Ⅰ: 학생 박서연은 산화 환원 반응을 탐구하고 결과를 정리함.\n\n수학: 풂."
+    assert "쪽을 넘어간 과목 1곳" in _texts(at, "caption")
+    assert "쪽 순서대로 넣어 주세요" in _texts(at, "caption")
+    from core.parsing import split_by_subject
+
+    assert [s for s, _ in split_by_subject(tx)] == ["국어", "화학Ⅰ", "수학"]
+
+
+def test_unmarked_headless_page_still_joined(make_app, calls):
+    # 모델이 [이어짐]을 안 붙여도 첫 줄이 과목 머리글이 아니면 잇는다
+    calls["replies"] = ["화학Ⅰ: 산화 환원 반응을", "탐구함."]
+    at = make_app()
+    _image_mode(at)
+    _consent(at)
+    _upload(at, _a(), _b())
+    assert at.session_state["image_transcript"] == "화학Ⅰ: 산화 환원 반응을 탐구함."
+    assert at.session_state["tx_joined"] == 1
 
 
 def test_teacher_edit_is_protected_from_auto_overwrite(make_app, calls):

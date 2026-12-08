@@ -176,6 +176,7 @@ from core.textclean import normalize_input
 from core.gemini import (
     ACTIVITY_AI_NOTICE,
     AI_DRAFT_NOTICE,
+    CONTINUE_MARK,
     MODEL_CHOICES,
     GeminiCreditError,
     generate_activity_draft_masked,
@@ -1107,6 +1108,12 @@ CAPTURE_HINT = (
     "캡처 파일이 이미 있으면 **아래 상자로 끌어다 놓아도** 됩니다."
 )
 IMAGE_UPLOADER_LABEL = "캡처·사진·스캔 PDF (10개까지)"
+# 그림이 여러 장일 때: 쪽을 넘어간 과목은 앞 그림에 이어 붙이므로 순서가 중요하다.
+# 같은 그림을 순서만 바꿔 다시 넣으면 새 그림이 아니라서 자동으로 다시 읽지 않는다.
+PAGE_ORDER_HINT = (
+    "📑 쪽 순서대로 넣어 주세요. 순서를 바꿔 다시 넣었다면 아래 '다시 읽기'를 눌러 주세요."
+)
+JOINED_NOTE = "🔗 쪽을 넘어간 과목 {n}곳을 앞 쪽에 이어 붙였어요. '읽은 글 보기·고치기'에서 이어진 곳을 확인해 주세요."
 CONSENT_FIRST_INFO = "☝️ 먼저 1단계에 체크해 주세요"
 
 # 동의는 세션에 한 번만 받는다(값만 공유, 체크박스 key는 화면마다 따로 둬 중복 위젯 오류를 피한다).
@@ -1144,7 +1151,7 @@ _PII_SEEN_KINDS = frozenset({KIND_STUDENT_NO, KIND_RRN, KIND_PHONE, KIND_EMAIL, 
 _IMAGE_STATE_NAMES = (
     "pasted_imgs", "image_files", "image_transcript", "image_previews", "image_verify",
     "auto_tx_sig", "auto_tx_last", "pii_seen", "image_camera", "image_camera_on", "paste_input",
-    "force_sig", "pii_recheck", "pii_recheck_sig",
+    "force_sig", "pii_recheck", "pii_recheck_sig", "tx_joined",
 )
 
 
@@ -1280,14 +1287,56 @@ def _tx_budget_block(auto: bool) -> str:
     return ""
 
 
-def _call_transcribe(parts, api_key: str, *, auto: bool) -> str:
-    """실제 API 호출 1회. 횟수는 호출 직전에만 센다(그림 검증 실패 등 호출 전 실패는 세지 않음)."""
+def _call_transcribe(parts, api_key: str, *, auto: bool, context_tail: str = "") -> str:
+    """실제 API 호출 1회. 횟수는 호출 직전에만 센다(그림 검증 실패 등 호출 전 실패는 세지 않음).
+
+    context_tail: 앞 장 끝부분(이미 마스킹한 글). 있을 때만 넘긴다.
+    """
     ss = st.session_state
     ss[TX_TOTAL_KEY] = int(ss.get(TX_TOTAL_KEY, 0) or 0) + 1
     if auto:
         ss[AUTO_TX_COUNT_KEY] = int(ss.get(AUTO_TX_COUNT_KEY, 0) or 0) + 1
     with st.spinner("그림에서 글자를 읽는 중…"):
+        if context_tail:
+            return transcribe_images_with_gemini(parts, api_key, context_tail=context_tail)
         return transcribe_images_with_gemini(parts, api_key)
+
+
+# 앞 장 문맥으로 보내는 꼬리 길이(글자). 마지막 과목명은 따로 붙인다.
+TX_CONTEXT_TAIL_CHARS = 200
+
+
+def _context_tail(prev: str, mmap: list[tuple[str, str]]) -> str:
+    """앞 장까지 읽은 글의 끝부분(마지막 과목명 + 마지막 약 200자)을 가려서 돌려준다.
+
+    전체를 먼저 가린 뒤 자르므로, 이름이 잘린 자리에 걸려 반쪽만 남는 일이 없다.
+    자른 첫머리가 가림 표시·낱말 중간이면 다음 띄어쓰기부터 쓴다.
+    """
+    prev = (prev or "").strip()
+    if not prev:
+        return ""
+    masked = apply_mask(prev, mmap)
+    tail = masked[-TX_CONTEXT_TAIL_CHARS:]
+    if len(masked) > TX_CONTEXT_TAIL_CHARS:
+        close, open_ = tail.find("》"), tail.find("《")
+        if close != -1 and (open_ == -1 or close < open_):
+            tail = tail[close + 1:]
+        m = re.search(r"\s", tail)
+        if m and m.start() < len(tail) - 1:
+            tail = tail[m.start():]
+    tail = tail.strip()
+    heads = subject_headers(masked)
+    if heads:
+        return f"(마지막 과목: {heads[-1]})\n…{tail}"
+    return f"…{tail}"
+
+
+def _split_mark(chunk: str) -> tuple[bool, str]:
+    """(이어짐 표시가 있었는지, 표시를 뗀 글). 표시는 첫머리에 있을 때만 본다."""
+    c = (chunk or "").strip()
+    if c.startswith(CONTINUE_MARK):
+        return True, c[len(CONTINUE_MARK):].strip()
+    return False, c
 
 
 def _cache_put(cache: dict, digest: str, text: str) -> None:
@@ -1296,16 +1345,40 @@ def _cache_put(cache: dict, digest: str, text: str) -> None:
     cache[digest] = text
 
 
-def _join_transcripts(chunks) -> str:
-    """그림별 읽은 글을 넣은 순서대로 잇는다. 과목명으로 시작하면 빈 줄, 아니면(앞 과목 이어짐) 줄바꿈."""
+def _join_transcripts(chunks, stats: dict | None = None) -> str:
+    """그림별 읽은 글을 넣은 순서대로 잇는다.
+
+    - 첫 줄이 과목 머리글('과목명: …')이면 새 과목 블록: 빈 줄 하나 뒤에 붙인다.
+    - 아니면(이어짐 표시가 있든 없든) 쪽을 넘어간 앞 과목의 이어지는 글: 표시를 떼고
+      앞 글 끝에 공백 한 칸으로 붙인다. 앞 글 마지막 줄과 같은 첫 줄(겹쳐 찍힌 줄)은 한 번만 남긴다.
+    stats가 주어지면 stats["joined"]에 이어 붙인 곳 수를 넣는다.
+    """
     out = ""
-    for c in chunks:
-        c = (c or "").strip()
+    joined = 0
+    for raw in chunks:
+        _, c = _split_mark(raw)
         if not c:
             continue
-        if out:
-            out += "\n\n" if subject_headers(c.splitlines()[0]) else "\n"
-        out += c
+        if not out:
+            out = c
+            continue
+        lines = c.splitlines()
+        if subject_headers(lines[0]):
+            out += "\n\n" + c
+            continue
+        last = out.rstrip().splitlines()[-1].strip()
+        if lines[0].strip() == last:
+            lines = lines[1:]
+        rest = "\n".join(lines).strip()
+        if not rest:
+            continue
+        if subject_headers(rest.splitlines()[0]):  # 겹친 줄을 뺐더니 새 과목으로 시작
+            out += "\n\n" + rest
+            continue
+        out = out.rstrip() + " " + rest
+        joined += 1
+    if stats is not None:
+        stats["joined"] = joined
     return out
 
 
@@ -1331,6 +1404,7 @@ def _run_transcribe(prefix: str, api_key: str, sources, what: str, *, force: boo
             transcript = _call_transcribe(parts, api_key, auto=False)
             if len(set(digests)) == 1:
                 _cache_put(cache, digests[0], transcript)
+            ss.pop(k("tx_joined"), None)
         else:
             chunks: list[str] = []
             seen: set[str] = set()
@@ -1342,9 +1416,20 @@ def _run_transcribe(prefix: str, api_key: str, sources, what: str, *, force: boo
                     block = _tx_budget_block(auto=True)
                     if block:
                         return block
-                    _cache_put(cache, digest, _call_transcribe([part], api_key, auto=True))
+                    # 앞 장 끝부분을 문맥으로 함께 보낸다(쪽을 넘어간 과목을 잇게). 이름 등은 가려서.
+                    prev = _join_transcripts(chunks)
+                    tail = ""
+                    if prev:
+                        tmap, _ = masked_ctx([prev])
+                        tail = _context_tail(prev, tmap)
+                    out = _call_transcribe([part], api_key, auto=True, context_tail=tail)
+                    if tail:
+                        out = remove_mask(out, tmap)
+                    _cache_put(cache, digest, out)
                 chunks.append(cache[digest])
-            transcript = _join_transcripts(chunks)
+            stats: dict = {}
+            transcript = _join_transcripts(chunks, stats)
+            ss[k("tx_joined")] = int(stats.get("joined", 0))
         note_ai_ok()
         # 읽은 글 text_area(key=...image_transcript)보다 먼저 실행되므로 값 지정이 허용된다.
         ss[k("image_transcript")] = transcript
@@ -1381,6 +1466,8 @@ def transcript_summary(text: str) -> tuple[int, int, int]:
 def _render_thumbnails(sources) -> None:
     """넣은 그림 작은 미리보기 + 장수 안내."""
     st.success(f"✅ 그림 {len(sources)}장 들어갔습니다")
+    if len(sources) > 1:
+        st.caption(PAGE_ORDER_HINT)
     cols = st.columns(min(len(sources), 5))
     for i, f in enumerate(sources[:10]):
         with cols[i % len(cols)]:
@@ -1549,9 +1636,15 @@ def render_image_input(
         )
     else:
         st.caption("✅ 그림에서 글 읽기 끝. 확실하지 않은 곳 없음. 그래도 그림과 한 번 비교해 주세요.")
+    n_joined = int(ss.get(k("tx_joined"), 0) or 0)
+    if n_joined:
+        st.caption(JOINED_NOTE.format(n=n_joined))
 
     with st.expander("📝 읽은 글 보기·고치기", expanded=bool(n_unsure)):
-        st.caption(f"과목 {n_subj}개 · {n_chars:,}자" if n_subj else f"{n_chars:,}자")
+        summary = f"과목 {n_subj}개 · {n_chars:,}자" if n_subj else f"{n_chars:,}자"
+        if n_joined:
+            summary += f" · 쪽을 넘어간 과목 {n_joined}곳 이어 붙임"
+        st.caption(summary)
         col_img, col_txt = st.columns(2)
         with col_img:
             st.markdown("**그림**")

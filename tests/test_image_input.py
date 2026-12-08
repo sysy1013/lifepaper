@@ -190,6 +190,25 @@ def test_transcribe_sends_parts_and_returns_text(fake_client):
     assert "교정 금지" in cfg.system_instruction
 
 
+def test_transcribe_context_tail_sent_as_wrapped_text_before_image(fake_client):
+    cls = fake_client("[이어짐] 결과를 정리함.")
+    tail = "(마지막 과목: 화학Ⅰ)\n…《비공개1》 학생은 산화 환원 반응을 탐구하고"
+    out = gemini.transcribe_images_with_gemini([(b"x", "image/png")], "key", context_tail=tail)
+    assert out == "[이어짐] 결과를 정리함."
+    contents = cls.last.models.calls[0]["contents"]
+    assert len(contents) == 3
+    assert isinstance(contents[0], str) and "[앞 장 문맥]" in contents[0] and tail in contents[0]
+    assert contents[1].inline_data.data == b"x"
+    instr = contents[2]
+    assert gemini.CONTINUE_MARK in instr and "문맥 자체는 출력하지 않는다" in instr
+    assert "겹쳐 찍힌 줄은 한 번만" in instr and "과목명이 보이면 새 과목 블록" in instr
+    # 문맥이 없으면 예전과 같다(텍스트 문맥 파트·이어짐 규칙 없음)
+    cls2 = fake_client("정보: 본문")
+    gemini.transcribe_images_with_gemini([(b"x", "image/png")], "key", context_tail="  ")
+    c2 = cls2.last.models.calls[0]["contents"]
+    assert len(c2) == 2 and gemini.CONTINUE_MARK not in c2[1]
+
+
 def test_transcribe_uses_high_media_resolution_when_available(fake_client):
     cls = fake_client("본문")
     gemini.transcribe_images_with_gemini([(b"x", "image/png")], "key")
