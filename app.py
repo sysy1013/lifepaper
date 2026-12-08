@@ -1751,6 +1751,29 @@ def supplement_keys(widget_key: str) -> list[str]:
     return [f"supp_{widget_key}_{i}" for i in range(len(SUPPLEMENT_QUESTIONS))]
 
 
+# 보충 답은 반영 뒤 칸에서는 지우지만, 결과 점검('입력에 없는 수식어' 등)과 분량 늘리기 가드가
+# 그 답을 근거 자료로 보도록 이 컴퓨터 세션에만 따로 쌓아 둔다(로컬 판정 전용 — 전송·작업 파일·이력 없음).
+# 키가 '_supp_ground_'로 시작해 작업 파일 허용 목록·new_student_keep_keys에 없다 → 새 학생·모두 지우기에서 지워진다.
+SUPP_GROUND_PREFIX = "_supp_ground_"
+
+
+def supp_grounds(widget_key: str) -> str:
+    """이 결과(widget_key)에 반영한 보충 답을 줄바꿈으로 이은 글. 없으면 ""."""
+    vals = st.session_state.get(f"{SUPP_GROUND_PREFIX}{widget_key}") or []
+    return "\n".join(v for v in vals if isinstance(v, str) and v.strip())
+
+
+def add_supp_grounds(widget_key: str, answers: list[str]) -> None:
+    k = f"{SUPP_GROUND_PREFIX}{widget_key}"
+    cur = [v for v in (st.session_state.get(k) or []) if isinstance(v, str)]
+    for a in answers:
+        a = (a or "").strip()
+        if a and a not in cur:
+            cur.append(a)
+    if cur:
+        st.session_state[k] = cur
+
+
 def supplement_feedback(answers: list[str]) -> str:
     """채운 칸만 모아 피드백 문장을 만든다. 모두 비었으면 ""."""
     lines = [
@@ -1809,6 +1832,7 @@ def render_fact_supplement(
                     for k in tuple(clear_keys) + tuple(spec.get("clear") or ()):
                         st.session_state.pop(k, None)
                     record_history(spec.get("history") or "초안(보충 입력 반영)", new_text)
+                    add_supp_grounds(widget_key, answers)
                     for k in keys:  # 답은 반영 뒤 지운다(세션에 오래 남기지 않음)
                         st.session_state.pop(k, None)
                     st.rerun()
@@ -1987,6 +2011,8 @@ def render_length_adjuster(
     result_key = f"lenadj_res_{widget_key}"
     last = st.session_state.get(result_key)
     last = last if last and last.get("text") == text else None
+    # 가드·복구는 보충 답도 근거로 본다(로컬 판정 — 전송 없음).
+    guard_src = source if source is None else (source + "\n" + supp_grounds(widget_key)).strip()
     last_short = bool(last and last.get("short"))
     thin = bool(source is not None) and not source_rich_enough(text, source, int(target), unit)
     # 보충 질문: 늘리기가 모자라게 끝났거나, 입력이 얇아 늘릴 거리가 없을 때만(늘리기 버튼이 보일 때).
@@ -2015,8 +2041,8 @@ def render_length_adjuster(
                         int(target),
                         unit,
                         _length_adjust_fn(api_key, mask_map, guide_mode),
-                        reject_fn=length_guard(text, source),
-                        repair_fn=length_repair(text, source),
+                        reject_fn=length_guard(text, guard_src),
+                        repair_fn=length_repair(text, guard_src),
                     )
                     note_ai_ok()
                     if res["text"] != text:
@@ -4730,7 +4756,9 @@ def render_activity_check(
     render_issue_report(draft, chk["findings"], [], None, set(), f"act_sec_{sec.key}")
     pfx_in = f"act_sec_in_{sec.key}_"
     n_mods = render_ungrounded_modifiers(
-        draft, [v for k, v in st.session_state.items() if str(k).startswith(pfx_in)]
+        draft,
+        [v for k, v in st.session_state.items() if str(k).startswith(pfx_in)]
+        + [supp_grounds(f"act_sec_{sec.key}")],
     )
     n_fix = (
         len(chk["findings"])
@@ -4758,7 +4786,8 @@ def render_activity_ai_tell(sec, draft: str, inputs: dict | None = None) -> None
         draft,
         getattr(sec, "category", None),
         source="\n".join(
-            v for v in (inputs or {}).values() if isinstance(v, str) and v.strip()
+            [v for v in (inputs or {}).values() if isinstance(v, str) and v.strip()]
+            + [t for t in (supp_grounds(f"act_sec_{sec.key}"),) if t]
         ),
         sources=act_sources,
         major=major,
@@ -7539,7 +7568,8 @@ else:
         # ── 고칠 곳 목록 (API 호출 없음 — 기존 점검 결과를 한곳에) ──
         render_sub(FIX_LIST_TITLE)
         _n_mods = render_ungrounded_modifiers(
-            draft, list((st.session_state.get("draft_context") or {}).values())
+            draft,
+            list((st.session_state.get("draft_context") or {}).values()) + [supp_grounds("draft")],
         )
         _chk = check_seteuk(
             draft,
@@ -7713,7 +7743,11 @@ else:
                 draft,
                 draft_category,
                 source="\n".join(
-                    t for t in (performance_text, single_eval_text, observations_text) if t
+                    t
+                    for t in (
+                        performance_text, single_eval_text, observations_text, supp_grounds("draft")
+                    )
+                    if t
                 ),
                 sources={
                     "수행평가 활동 내용": performance_text or "",

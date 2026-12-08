@@ -421,3 +421,97 @@ def test_activity_supplement(make_app, monkeypatch):
     assert len(seen) == 1 and seen[0]["kw"].get("section") == "autonomy"
     assert "결과·만든 것: 규칙표" in seen[0]["feedback"]
     assert "자료·주제" not in seen[0]["feedback"]
+
+
+# ── 보충 답을 근거 자료로: '입력에 없는 수식어' 오경고 방지 (로컬 판정 전용) ──
+GROUND = "supp_ground_ans"
+ANS = "측정값 차이를 스스로 다시 확인함"
+
+
+def _fake_refine_selfdirected(seen):
+    def fake(draft, feedback, target_len, api_key, context=None, **kw):
+        seen.append(feedback)
+        return draft + " 측정값 차이를 스스로 다시 확인함."
+
+    return fake
+
+
+def _warn_text(at):
+    return " ".join(str(w.value) for w in at.warning)
+
+
+def _supp_run(at):
+    at.text_input(key=SUPP[2]).input(ANS).run()
+    _ack_all(at)
+    _btn(at, SUPP_BTN).click().run()
+
+
+def test_supplement_answer_grounds_modifier_warning(make_app, monkeypatch):
+    seen = []
+    monkeypatch.setattr(gemini, "refine_draft_with_gemini", _fake_refine_selfdirected(seen))
+    at = make_app()
+
+    def go(at):
+        _setup(at)
+        at.session_state["draft_context"] = {"performance": SRC}
+        at.run()
+        _supp_run(at)
+
+    _run(at, go)
+    assert not at.exception and seen
+    assert "스스로" in at.session_state["draft_text"]
+    assert "입력에 없는 수식어" not in _warn_text(at)
+    key = "_supp_ground_draft"
+    assert any(ANS in v for v in at.session_state[key])
+    # 새 학생 → 누적 삭제
+    _run(at, lambda a: a.button(key="btn_new_student").click().run())
+    assert "_supp_ground_draft" not in at.session_state
+
+
+def test_no_answer_keeps_modifier_warning(make_app):
+    at = make_app()
+    def go(a):
+        _setup(a, SRC, DRAFT + " 측정값 차이를 스스로 다시 확인함.")
+        a.session_state["draft_context"] = {"performance": SRC}
+        a.run()
+
+    _run(at, go)
+    assert not at.exception
+    assert "입력에 없는 수식어" in _warn_text(at) and "스스로" in _warn_text(at)
+
+
+def test_activity_supplement_grounds_modifier(make_app, monkeypatch):
+    seen = []
+    monkeypatch.setattr(gemini, "refine_draft_with_gemini", _fake_refine_selfdirected(seen))
+    at = make_app()
+    short = "학급 회의에서 청소 당번 규칙을 정리함."
+
+    def go(at):
+        mode = next(r for r in at.radio if MODE_DRAFT in r.options)
+        mode.set_value(MODE_DRAFT).run()
+        at.radio(key="act_sec_choice").set_value("자율·자치활동").run()
+        at.session_state["act_sec_draft_text_autonomy"] = short
+        at.session_state["act_sec_meta_autonomy"] = {"inputs": {"activities": short}}
+        at.run()
+        at.text_input(key="supp_act_sec_autonomy_2").input(ANS).run()
+        _ack_all(at)
+        _btn(at, SUPP_BTN).click().run()
+
+    _run(at, go)
+    assert not at.exception and seen
+    assert "스스로" in at.session_state["act_sec_draft_text_autonomy"]
+    assert "입력에 없는 수식어" not in _warn_text(at)
+    assert "_supp_ground_act_sec_autonomy" in at.session_state
+
+
+def test_supp_ground_not_in_workfile_or_keep_keys():
+    import ast
+
+    src = open(_APP_PY, encoding="utf-8").read()
+    tree = ast.parse(src)
+    for name in ("new_student_keep_keys", "collect_workfile_snapshot"):
+        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+        assert "_supp_ground" not in ast.get_source_segment(src, fn)
+        assert "SUPP_GROUND" not in ast.get_source_segment(src, fn)
+    assert "_supp_ground" not in src.split("CLEAR_KEEP_KEYS = frozenset(")[1].split(")")[0]
+    assert "_supp_ground" not in src.split("PERSIST_PREFIXES =")[1].split("\n")[0]
