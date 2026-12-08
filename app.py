@@ -241,6 +241,8 @@ from core.length import (
     length_action,
     length_header,
     short_input_tip,
+    source_rich_enough,
+    strip_ungrounded_modifiers,
     summary_line,
     unit_label,
 )
@@ -1717,6 +1719,176 @@ def length_guard(original: str, source: str | None, words=None):
     return reject
 
 
+def length_repair(original: str, source: str | None):
+    """adjust_to_target repair_fn: 가드에 걸린 결과에서 근거 없는 평가 부사·수식어 낱말만 지운다.
+
+    지운 결과도 가드(length_guard)를 다시 통과해야 쓰인다 — 숫자·성과·금지 표현 탈락은 그대로.
+    """
+    ref = (original or "") + "\n" + (source or "")
+
+    def repair(after: str) -> str:
+        return strip_ungrounded_modifiers(after, ref)
+
+    return repair
+
+
+# ── 늘리기가 모자랄 때: 쉬운 질문 3개로 사실을 보충받아 피드백 재생성 경로로 다시 만든다 ──
+# 값은 세션에만 둔다(작업 파일 허용 목록·이력에 넣지 않음). 키는 'supp_' 접두어라 새 학생·모두 지우기에서 지워진다.
+SUPPLEMENT_QUESTIONS: tuple[tuple[str, str, str], ...] = (
+    ("자료·주제", "어떤 자료·주제로 했나요?", "예) 페놀프탈레인 지시약, 탄산수소나트륨"),
+    ("결과·만든 것", "결과나 만든 것은 무엇인가요?", "예) 실험 보고서, 그래프"),
+    ("교사가 본 학생 모습", "선생님이 본 학생의 모습 (한두 마디)", "예) 친구 질문에 차근차근 답함"),
+)
+SUPPLEMENT_MAX_CHARS = 100
+SUPPLEMENT_BUTTON_LABEL = "✍️ 이 내용을 넣어 다시 만들기"
+SUPPLEMENT_PREAMBLE = (
+    "아래는 교사가 확인한 사실이다. 이 사실을 반영해 내용을 풍부하게 다시 쓰되, "
+    "적힌 사실 밖은 지어내지 않는다."
+)
+
+
+def supplement_keys(widget_key: str) -> list[str]:
+    return [f"supp_{widget_key}_{i}" for i in range(len(SUPPLEMENT_QUESTIONS))]
+
+
+def supplement_feedback(answers: list[str]) -> str:
+    """채운 칸만 모아 피드백 문장을 만든다. 모두 비었으면 ""."""
+    lines = [
+        f"- {tag}: {a.strip()}"
+        for (tag, _q, _p), a in zip(SUPPLEMENT_QUESTIONS, answers)
+        if (a or "").strip()
+    ]
+    return (SUPPLEMENT_PREAMBLE + "\n" + "\n".join(lines)) if lines else ""
+
+
+def render_fact_supplement(
+    state_key: str,
+    text: str,
+    api_key: str,
+    widget_key: str,
+    spec: dict,
+    clear_keys: tuple[str, ...] = (),
+) -> None:
+    """분량 영역 안의 보충 질문 칸 3개 + 큰 버튼 하나.
+
+    spec: {"refine": fn(본문, 피드백, 마스킹 맵) -> 복원된 새 본문 (기존 피드백 재생성 경로),
+           "gate_texts": 함께 보내는 원자료 등(게이트 점검용), "base": 기준 마스킹 맵(없으면 None),
+           "history": 이력 이름, "clear": 성공 뒤 지울 세션 키}
+    전송 전 공통 게이트(render_risk_gate, 이어받기 포함)를 그대로 거치고, 본문·답은 같은 맵으로 마스킹한다.
+    """
+    keys = supplement_keys(widget_key)
+    answers = []
+    for k, (_tag, q, ph) in zip(keys, SUPPLEMENT_QUESTIONS):
+        answers.append(normalize_input(st.text_input(
+            q, key=k, max_chars=SUPPLEMENT_MAX_CHARS, placeholder=ph
+        )))
+    fb = supplement_feedback(answers)
+    gate_texts = [text, fb] + [t for t in (spec.get("gate_texts") or []) if isinstance(t, str)]
+    smap, _ = masked_ctx([text, fb] + list(spec.get("mask_texts") or []), base=spec.get("base"))
+    ok = render_risk_gate(gate_texts, f"risk_ack_supp_{widget_key}", smap, inherit=True)
+    clicked = st.button(
+        SUPPLEMENT_BUTTON_LABEL,
+        key=f"supp_btn_{widget_key}",
+        type="primary",
+        width="stretch",
+        disabled=not ok,
+    )
+    if clicked:
+        if not api_key.strip():
+            st.warning(f"⚠️ {AI_OFF_MESSAGE}")
+        elif not fb:
+            st.warning("⚠️ 질문 칸에 한 칸 이상 짧게 적어 주세요.")
+        else:
+            try:
+                with st.spinner(f"보충한 내용을 넣어 다시 만드는 중… ({AI_MODEL})"):
+                    new_text = spec["refine"](text, fb, smap)
+                note_ai_ok()
+                if (new_text or "").strip():
+                    push_undo(state_key, text)
+                    st.session_state[state_key] = new_text
+                    for k in tuple(clear_keys) + tuple(spec.get("clear") or ()):
+                        st.session_state.pop(k, None)
+                    record_history(spec.get("history") or "초안(보충 입력 반영)", new_text)
+                    for k in keys:  # 답은 반영 뒤 지운다(세션에 오래 남기지 않음)
+                        st.session_state.pop(k, None)
+                    st.rerun()
+                else:
+                    st.warning("⚠️ 결과가 비어 있어 원래 글을 그대로 두었습니다.")
+            except Exception as e:
+                st.error(ai_fail_text(e))
+    render_action_status(api_key, gate_ok=ok)
+
+
+def _seteuk_supplement_spec(api_key: str, target_len: int, subject: str, major: str) -> dict:
+    """세특 보충 질문 → 기존 '피드백 반영 다시 쓰기'와 같은 재생성 경로·맵·게이트 대상."""
+    ctx = st.session_state.get("draft_context") or {}
+
+    def refine(draft: str, fb: str, smap) -> str:
+        refined = refine_draft_with_gemini(
+            apply_mask(draft, smap),
+            apply_mask(fb, smap),
+            target_len,
+            api_key,
+            context=st.session_state.get("draft_context"),
+        )
+        return remove_mask(refined, smap)
+
+    return {
+        "refine": refine,
+        "mask_texts": [subject, major],
+        "gate_texts": [subject, major]
+        + [v for v in ctx.values() if isinstance(v, str)]
+        + [x for x in (ctx.get("style_examples") or []) if isinstance(x, str)],
+        "base": draft_base_map(),
+        "history": "초안(보충 입력 반영)",
+        "clear": (
+            "draft_polish_note", "draft_manual_polish_note", "quality_draft", "proofread_draft",
+        ),
+    }
+
+
+def _activity_refine(sec, draft: str, feedback: str, rmap, lim: int, api_key: str, ctx_raw: dict) -> str:
+    """창체·행특 피드백 재생성(마스킹 → 재작성 → 복원). '피드백 반영'과 보충 질문이 같이 쓴다."""
+    labels = {f.key: f.label for f in sec.inputs}
+    joined = "\n".join(
+        f"[{labels.get(k, k)}] {v}"
+        for k, v in ctx_raw.items()
+        if k != "club_type" and str(v or "").strip()
+    )
+    rules = "; ".join(forbidden_hints(sec.key))
+    fb = (
+        f"{feedback.strip()}\n\n(반드시 지킬 것: 명사형 종결(~함·~임), "
+        f"{lim}자 이내, 다음 기재 금지 사항은 쓰지 않음 — {rules})"
+    )
+    refined = refine_draft_with_gemini(
+        apply_mask(draft, rmap),
+        apply_mask(fb, rmap),
+        int(lim * 0.9),
+        api_key,
+        context={
+            "category": sec.category,
+            "observations": apply_mask(joined, rmap),
+            "inputs": {"club_type": ctx_raw.get("club_type") or ""},
+        },
+        section=sec.key,
+    )
+    return remove_mask(refined, rmap)
+
+
+def _activity_supplement_spec(sec, api_key: str, lim: int, ctx_raw: dict, major: str, ctx_vals) -> dict:
+    """창체·행특 보충 질문 → 기존 '피드백 반영하여 다시 쓰기'와 같은 경로·맵·게이트 대상."""
+    return {
+        "refine": lambda draft, fb, smap: _activity_refine(
+            sec, draft, fb, smap, lim, api_key, ctx_raw
+        ),
+        "mask_texts": [major] + list(ctx_vals),
+        "gate_texts": [major] + list(ctx_vals),
+        "base": None,
+        "history": f"{sec.name} 초안(보충 입력 반영)",
+        "clear": (f"act_sec_{sec.key}_polish_note",),
+    }
+
+
 def auto_expand_draft(
     text: str,
     *,
@@ -1744,6 +1916,7 @@ def auto_expand_draft(
         source=source,
         reject_fn=length_guard(text, source, words),
         enabled=bool(enabled) and bool((key or "").strip()),
+        repair_fn=length_repair(text, source),
     )
     res["note"] = auto_expand_note(res["final"], unit) if res["applied"] else ""
     return res
@@ -1758,6 +1931,7 @@ def render_length_adjuster(
     clear_keys: tuple[str, ...] = (),
     guide_mode: str | None = None,
     source: str | None = None,
+    supplement: dict | None = None,
 ) -> None:
     """세션 상태 state_key 본문의 분량을 화면 맨 위 '분량 기준'(글자/NEIS 바이트)에 맞춰 조절한다.
 
@@ -1765,6 +1939,9 @@ def render_length_adjuster(
     재어 확인하고(core.length.adjust_to_target), 넘치면 재시도 후 문장 경계에서 다듬는다.
     현재 분량에 따라 버튼은 하나만 보인다: 목표의 92% 미만=늘리기(강조), 목표 초과=줄이기.
     source: 입력 원문(수행평가·메모·자기평가서 등) — 결과가 입력 밖 표현을 지어냈는지 로컬 판정용.
+    supplement: 늘리기가 모자랄 때(늘리기 결과가 목표에 못 미침, 또는 입력이 얇아 늘릴 거리가 없음)
+    같은 자리에 보이는 보충 질문 칸 3개의 재생성 설정(render_fact_supplement 참고). 이때 그 큰 버튼이
+    이 영역의 주 버튼이 되고 늘리기 버튼은 보조 버튼이 된다.
     """
     text = st.session_state.get(state_key, "")
     if not text:
@@ -1808,6 +1985,12 @@ def render_length_adjuster(
 
     gate_ok = render_risk_gate([text], f"risk_ack_len_{widget_key}", mask_map, inherit=True)
     result_key = f"lenadj_res_{widget_key}"
+    last = st.session_state.get(result_key)
+    last = last if last and last.get("text") == text else None
+    last_short = bool(last and last.get("short"))
+    thin = bool(source is not None) and not source_rich_enough(text, source, int(target), unit)
+    # 보충 질문: 늘리기가 모자라게 끝났거나, 입력이 얇아 늘릴 거리가 없을 때만(늘리기 버튼이 보일 때).
+    show_supp = bool(supplement) and action == ACTION_EXPAND and (last_short or thin)
     clicked = False
     if action == ACTION_OK:
         c2.caption("✅ 목표 분량에 맞아요")
@@ -1816,7 +1999,8 @@ def render_length_adjuster(
         clicked = c2.button(
             LENGTH_EXPAND_LABEL if expand else LENGTH_SHRINK_LABEL,
             key=f"adj_{widget_key}",
-            type="primary" if expand else "secondary",
+            # 보충 질문이 보이면 그 버튼이 주 버튼(한 화면에 눈에 띄는 버튼은 하나).
+            type="primary" if expand and not show_supp else "secondary",
             width="stretch",
             disabled=not gate_ok,
         )
@@ -1832,6 +2016,7 @@ def render_length_adjuster(
                         unit,
                         _length_adjust_fn(api_key, mask_map, guide_mode),
                         reject_fn=length_guard(text, source),
+                        repair_fn=length_repair(text, source),
                     )
                     note_ai_ok()
                     if res["text"] != text:
@@ -1845,6 +2030,7 @@ def render_length_adjuster(
                         "text": res["text"],
                         "short": bool(res.get("short")),
                         "final": res["final"],
+                        "before": cur,
                         "unit": unit,
                     }
                     record_history(f"분량 맞추기: {summary_line(int(target), res)}", "")
@@ -1854,11 +2040,28 @@ def render_length_adjuster(
                     st.error(f"❌ 분량 조절 실패: {safe_error(e)}")
     render_action_status(api_key, gate_ok=gate_ok)
 
-    last = st.session_state.get(result_key)
-    if last and last.get("text") == text:
+    if last:
         (st.success if last["ok"] else st.warning)(f"📏 {last['line']}")
-        if last.get("short"):
-            st.info(f"💡 {short_input_tip(int(last.get('final') or 0), last.get('unit') or unit)}")
+    if show_supp:
+        # 늘리기 결과 안내 + 질문 칸 + 큰 버튼을 한 덩어리로.
+        with st.container(border=True):
+            if last_short:
+                st.info("💡 " + short_input_tip(
+                    int(last.get("final") or 0), last.get("unit") or unit,
+                    last.get("before"), ask_below=True,
+                ))
+            else:
+                st.info(
+                    "💡 입력 자료가 적어 늘릴 내용이 많지 않아요. 아래 질문에 짧게 답해 주시면 "
+                    "그 내용을 넣어 다시 만들어요(빈칸은 비워 두셔도 돼요)."
+                )
+            render_fact_supplement(
+                state_key, text, api_key, widget_key, supplement, clear_keys=clear_keys
+            )
+    elif last_short:
+        st.info("💡 " + short_input_tip(
+            int(last.get("final") or 0), last.get("unit") or unit, last.get("before")
+        ))
 
     st.caption(
         "결과 분량을 실제로 재어 최대 분량을 넘지 않게 맞춥니다. "
@@ -4777,6 +4980,7 @@ def render_activity_draft(sec_key: str) -> None:
     render_length_adjuster(
         text_key, api_key, adj_map, lim, f"act_sec_{sec.key}", guide_mode=sec_mode,
         source="\n".join(ctx_vals),
+        supplement=_activity_supplement_spec(sec, api_key, lim, ctx_raw, major, ctx_vals),
     )
 
     # NEIS 입력 전 마지막 확인은 주 버튼 바로 위에 둔다.
@@ -4817,34 +5021,14 @@ def render_activity_draft(sec_key: str) -> None:
             elif not feedback.strip():
                 st.warning("⚠️ 반영할 피드백을 먼저 입력해 주세요.")
             else:
-                labels = {f.key: f.label for f in sec.inputs}
-                joined = "\n".join(
-                    f"[{labels.get(k, k)}] {v}"
-                    for k, v in ctx_raw.items()
-                    if k != "club_type" and str(v or "").strip()
-                )
-                rules = "; ".join(forbidden_hints(sec.key))
-                fb = (
-                    f"{feedback.strip()}\n\n(반드시 지킬 것: 명사형 종결(~함·~임), "
-                    f"{lim}자 이내, 다음 기재 금지 사항은 쓰지 않음 — {rules})"
-                )
                 try:
                     with st.spinner(f"피드백 반영 재생성 중… ({AI_MODEL})"):
-                        refined = refine_draft_with_gemini(
-                            apply_mask(draft, rmap),
-                            apply_mask(fb, rmap),
-                            int(lim * 0.9),
-                            api_key,
-                            context={
-                                "category": sec.category,
-                                "observations": apply_mask(joined, rmap),
-                                "inputs": {"club_type": ctx_raw.get("club_type") or ""},
-                            },
-                            section=sec.key,
+                        refined = _activity_refine(
+                            sec, draft, feedback, rmap, lim, api_key, ctx_raw
                         )
                     note_ai_ok()
                     push_undo(text_key, draft)
-                    st.session_state[text_key] = remove_mask(refined, rmap)
+                    st.session_state[text_key] = refined
                     record_history(f"{sec.name} 초안(피드백 반영)", st.session_state[text_key])
                     st.rerun()
                 except Exception as e:
@@ -7349,6 +7533,7 @@ else:
             source="\n".join(
                 t for t in (performance_text, single_eval_text, observations_text) if t
             ),
+            supplement=_seteuk_supplement_spec(api_key, target_len, subject, major),
         )
 
         # ── 고칠 곳 목록 (API 호출 없음 — 기존 점검 결과를 한곳에) ──

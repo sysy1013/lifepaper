@@ -28,7 +28,8 @@ SOURCE = (
 GROUNDED = (
     SHORT + " 실의 길이를 바꾸어 다섯 번 반복 측정함. 모둠 발표에서 측정 방법의 한계를 설명함."
 )
-UNGROUNDED = SHORT + " 철저하게 측정함."
+# 수식어만 섞인 결과는 그 낱말만 지워 살리므로(length_repair), 탈락 예시는 지어낸 숫자로 둔다.
+UNGROUNDED = SHORT + " 측정을 12번 반복함."
 
 
 def _in_root(fn):
@@ -141,7 +142,8 @@ def test_manual_expand_short_result_shows_tip(make_app, monkeypatch):
     assert len(calls) == 3  # 기존 호출 상한 유지
     assert at.session_state["draft_text"] == GROUNDED
     infos = " ".join(str(i.value) for i in at.info)
-    assert "입력 자료가 적어" in infos and "탐구 과정" in infos
+    assert f"입력 자료가 적어 {len(GROUNDED)}자까지 늘렸어요" in infos and "아래 질문" in infos
+    assert any("이 내용을 넣어 다시 만들기" in x for x in _labels(at))
     assert any("되돌리기" in x for x in _labels(at))
 
 

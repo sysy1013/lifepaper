@@ -124,13 +124,61 @@ def length_header(current: int, target: int, unit: str) -> str:
     return f"📏 분량 — 현재 {current:,}{u} / 목표 {int(target):,}{u} ({pct}%)"
 
 
-def short_input_tip(final: int, unit: str) -> str:
-    """늘리기가 목표에 못 미쳤을 때 교사에게 보여 줄 안내(쉬운 말, 용어 없음)."""
-    return (
-        f"입력 자료가 적어 {final:,}{unit_label(unit)}까지 늘렸어요. "
-        "이런 내용을 적으면 더 길어져요: 탐구 과정·결과 / 만든 결과물 / 선생님이 본 장면 / "
+def expand_gain_small(before: int, final: int, unit: str) -> bool:
+    """늘리기 전(before)→후(final) 차이가 없거나 미미한가(원문의 5% 미만, 최소 5자·15B)."""
+    floor = 15 if unit == UNIT_BYTES else 5
+    return int(final) - int(before) < max(-(-int(before) * 5 // 100), floor)
+
+
+def short_input_tip(
+    final: int, unit: str, before: int | None = None, *, ask_below: bool = False
+) -> str:
+    """늘리기가 목표에 못 미쳤을 때 교사에게 보여 줄 안내(쉬운 말, 용어 없음).
+
+    before(늘리기 전 분량)가 있고 거의 늘지 않았으면 '더 늘릴 수 없었어요'로 정확히 알린다.
+    ask_below=True면 바로 아래 질문 칸(보충 입력)을 가리킨다.
+    """
+    u = unit_label(unit)
+    if before is not None and expand_gain_small(before, final, unit):
+        head = f"입력 자료가 적어 더 늘릴 수 없었어요(지금 {final:,}{u})."
+    else:
+        head = f"입력 자료가 적어 {final:,}{u}까지 늘렸어요."
+    if ask_below:
+        return head + " 아래 질문에 짧게 답해 주시면 그 내용을 넣어 다시 만들어요(빈칸은 비워 두셔도 돼요)."
+    return head + (
+        " 이런 내용을 적으면 더 길어져요: 탐구 과정·결과 / 만든 결과물 / 선생님이 본 장면 / "
         "이후 활동 — 입력칸에 더 적은 뒤 다시 만들어 주세요."
     )
+
+
+# 늘리기 결과에 원문·입력에 없던 평가 부사·정도 수식어(core.aitell.GROUNDED_MODIFIERS)만 섞였으면
+# 그 낱말만 지워 후보를 살린다(결과 전체를 버리면 한 글자도 못 늘어난다). 지운 뒤에도 가드를
+# 다시 통과해야 쓴다. '처음에는 ~점차' 같은 변화 서사는 문장 구조라 지우지 않고 탈락시킨다.
+_STRIPPABLE_MOD = re.compile(
+    r"(?:구체적으로|명확(?:히|하게)|바르게|정확(?:히|하게)|꼼꼼(?:히|하게)|끝까지|스스로|다각도로|"
+    r"면밀(?:히|하게)|철저(?:히|하게)|미세한|세밀(?:한|하게|히)|정밀(?:한|하게|히)|"
+    r"정량적(?:으로|인)?|심층적(?:으로|인)?)"
+)
+
+
+def strip_ungrounded_modifiers(text: str, ref: str | None) -> str:
+    """text에서 ref(원문+입력 자료)에 근거 없는 평가 부사·수식어 낱말만 지운다.
+
+    지울 수 없는 것(변화 서사 표지, 낱말 중간·조사가 붙은 꼴)이 있으면 text를 그대로 돌려준다.
+    """
+    from core.aitell import ungrounded_modifiers
+
+    words = ungrounded_modifiers(text or "", ref)
+    if not words or any(not _STRIPPABLE_MOD.fullmatch(w) for w in words):
+        return text
+    out = text
+    for w in sorted(words, key=len, reverse=True):
+        rx = re.compile(r"(?<![가-힣])" + re.escape(w) + r"(?:\s+|(?=[,.]))")
+        out = rx.sub("", out)
+    out = re.sub(r"[ \t]{2,}", " ", out).strip()
+    if ungrounded_modifiers(out, ref):
+        return text
+    return out
 
 
 # 자동 늘리기: 입력 자료가 초안보다 짧거나 목표의 절반도 안 되면 늘릴 근거가 부족하다고 본다.
@@ -162,6 +210,7 @@ def auto_expand(
     enabled: bool = True,
     max_tries: int = 3,
     tolerance: float = DEFAULT_TOLERANCE,
+    repair_fn: Callable[[str], str] | None = None,
 ) -> dict:
     """생성 직후 자동 분량 보정(늘리기만). 실패·가드 탈락·조건 불충족이면 원문을 그대로 둔다.
 
@@ -182,6 +231,7 @@ def auto_expand(
         res = adjust_to_target(
             text, target, unit, adjust_fn,
             max_tries=max_tries, tolerance=tolerance, reject_fn=reject_fn,
+            repair_fn=repair_fn,
         )
     except Exception:
         return {**base, "reason": "error"}
@@ -209,8 +259,12 @@ def adjust_to_target(
     max_tries: int = 3,
     tolerance: float = DEFAULT_TOLERANCE,
     reject_fn: Callable[[str], str] | None = None,
+    repair_fn: Callable[[str], str] | None = None,
 ) -> dict:
     """text를 unit 기준 target(상한)에 맞춘다.
+
+    repair_fn(결과) -> 고친 결과: reject_fn에 걸린 결과를 한 번 고쳐(예: 근거 없는 수식어
+    낱말만 지움) 다시 reject_fn을 통과하면 그 결과를 후보로 쓴다(호출 횟수는 그대로).
 
     adjust_fn(원문, 요청 글자 수) -> 조절된 본문. 마스킹·복원은 adjust_fn 안에서 처리해
     여기서는 항상 실제(복원된) 본문으로 분량을 잰다. 첫 호출이 실패하면 예외를 그대로 올리고,
@@ -257,6 +311,10 @@ def adjust_to_target(
         if not res:
             continue
         why = reject_fn(res) if reject_fn else ""
+        if why and repair_fn:
+            fixed = (repair_fn(res) or "").strip()
+            if fixed and fixed != res and not reject_fn(fixed):
+                res, why = fixed, ""
         if why:
             rejected.append(why)
         else:
