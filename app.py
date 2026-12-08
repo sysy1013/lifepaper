@@ -233,6 +233,7 @@ from core.parsing import (
 from core.length import (
     ACTION_EXPAND,
     ACTION_OK,
+    EXPAND_REVIEW_TIP,
     UNIT_BYTES,
     UNIT_CHARS,
     adjust_to_target,
@@ -246,7 +247,7 @@ from core.length import (
     summary_line,
     unit_label,
 )
-from core.endings import length_guard_reason
+from core.endings import ending_variety_reason, length_guard_reason
 from core.ocr import (
     ALLOWED_EXTENSIONS,
     UNCERTAIN_MARK,
@@ -531,6 +532,8 @@ VERIFY_LABEL = "🧐 원본과 다시 맞춰 보기 (선택 — 이미지와 읽
 LENGTH_FIT_LABEL = "📏 분량 맞추기(늘리기·줄이기)"
 # 결과 화면 분량 버튼 — 현재 분량에 따라 하나만 보인다(core.length.length_action).
 LENGTH_EXPAND_LABEL = "📏 목표 분량까지 늘리기"
+# 늘리기 옆 두 번째 버튼: 원문 사실의 목적·과정·탐구 연결까지 풀어 쓴다(가드는 같음).
+LENGTH_ENRICH_LABEL = "✨ 풍부하게 늘리기"
 LENGTH_SHRINK_LABEL = "✂️ 목표 분량으로 줄이기"
 AUTO_EXPAND_LABEL = "📏 분량 자동 보정 (짧으면 입력 내용 안에서 한 번 늘리기)"
 AUTO_EXPAND_KEY = "auto_expand"
@@ -880,7 +883,10 @@ def render_ending_chart(text: str) -> None:
 
 def render_style_warnings(text: str, chart: bool = False) -> None:
     """문체 점검 결과를 표시한다. chart면 종결 어미 분포 그래프를 같은 펼침에 함께 보인다."""
-    warnings = style_check_cached(text)
+    warnings = list(style_check_cached(text))
+    _why = ending_variety_reason(text or "")
+    if _why:
+        warnings.append(f"문장 끝말이 단조로움 — {_why}")
     if warnings:
         # 한 묶음(펼침) + 글머리표. 3건 이상이면 접어 두어 위반 결과를 가리지 않는다.
         with st.expander(
@@ -1653,11 +1659,19 @@ def sidebar_uses_bytes() -> bool:
     return str(st.session_state.get("len_unit", "")).startswith("NEIS 바이트")
 
 
-def _length_adjust_fn(api_key: str, mask_map: list[tuple[str, str]], guide_mode: str | None = None):
+def _length_adjust_fn(
+    api_key: str,
+    mask_map: list[tuple[str, str]],
+    guide_mode: str | None = None,
+    enrich: bool = False,
+):
     """adjust_to_target용: 실제 본문을 받아 마스킹 → Gemini 조절 → 복원한 본문을 돌려준다.
 
-    guide_mode: 본교 지침 발췌 모드(행특 등) — 있을 때만 넘긴다(가짜 함수 호환)."""
+    guide_mode: 본교 지침 발췌 모드(행특 등) — 있을 때만 넘긴다(가짜 함수 호환).
+    enrich: '✨ 풍부하게 늘리기' — 있을 때만 넘긴다(기본 늘리기·자동 보정은 엄격 모드)."""
     extra = {"guide_mode": guide_mode} if guide_mode else {}
+    if enrich:
+        extra["enrich"] = True
 
     def fn(text: str, char_target: int) -> str:
         adjusted = adjust_length_with_gemini(
@@ -2018,11 +2032,14 @@ def render_length_adjuster(
     # 보충 질문: 늘리기가 모자라게 끝났거나, 입력이 얇아 늘릴 거리가 없을 때만(늘리기 버튼이 보일 때).
     show_supp = bool(supplement) and action == ACTION_EXPAND and (last_short or thin)
     clicked = False
+    enrich_clicked = False
     if action == ACTION_OK:
         c2.caption("✅ 목표 분량에 맞아요")
     else:
         expand = action == ACTION_EXPAND
-        clicked = c2.button(
+        # 늘리기면 '사실 그대로'(기본) 옆에 '✨ 풍부하게' 버튼을 나란히 둔다.
+        b_main, b_rich = c2.columns(2) if expand else (c2, None)
+        clicked = b_main.button(
             LENGTH_EXPAND_LABEL if expand else LENGTH_SHRINK_LABEL,
             key=f"adj_{widget_key}",
             # 보충 질문이 보이면 그 버튼이 주 버튼(한 화면에 눈에 띄는 버튼은 하나).
@@ -2030,6 +2047,18 @@ def render_length_adjuster(
             width="stretch",
             disabled=not gate_ok,
         )
+        if b_rich is not None:
+            enrich_clicked = b_rich.button(
+                LENGTH_ENRICH_LABEL,
+                key=f"adj_rich_{widget_key}",
+                help="입력한 활동의 목적·과정·탐구와 이어지는 점을 조금 더 풀어 써요. "
+                "없던 사실·숫자는 넣지 않아요.",
+                type="secondary",
+                width="stretch",
+                disabled=not gate_ok,
+            )
+    if enrich_clicked:
+        clicked = True
     if clicked:
         if not api_key.strip():
             st.warning(f"⚠️ {AI_OFF_MESSAGE}")
@@ -2040,7 +2069,8 @@ def render_length_adjuster(
                         text,
                         int(target),
                         unit,
-                        _length_adjust_fn(api_key, mask_map, guide_mode),
+                        _length_adjust_fn(api_key, mask_map, guide_mode, enrich=enrich_clicked),
+                        # 가드·복구는 두 모드 모두 같다(약화 없음).
                         reject_fn=length_guard(text, guard_src),
                         repair_fn=length_repair(text, guard_src),
                     )
@@ -2058,6 +2088,7 @@ def render_length_adjuster(
                         "final": res["final"],
                         "before": cur,
                         "unit": unit,
+                        "enrich": bool(enrich_clicked),
                     }
                     record_history(f"분량 맞추기: {summary_line(int(target), res)}", "")
                     # 다시 그리면 아래 AI 티 점검·금지 표현 검사도 새 본문으로 다시 계산된다.
@@ -2068,6 +2099,8 @@ def render_length_adjuster(
 
     if last:
         (st.success if last["ok"] else st.warning)(f"📏 {last['line']}")
+        if last.get("enrich") and int(last.get("final") or 0) > int(last.get("before") or 0):
+            st.caption(f"🔎 {EXPAND_REVIEW_TIP}.")
     if show_supp:
         # 늘리기 결과 안내 + 질문 칸 + 큰 버튼을 한 덩어리로.
         with st.container(border=True):
@@ -4625,6 +4658,17 @@ def render_ungrounded_modifiers(draft: str, source_values) -> int:
     return len(mods)
 
 
+def render_ending_variety(draft: str) -> int:
+    """고칠 곳: 같은 끝말이 연달아 나오거나 한 끝말에 몰림(로컬 검사). 찾으면 1을 돌려준다."""
+    why = ending_variety_reason(draft or "")
+    if why:
+        st.warning(
+            f"✍️ 문장 끝말이 단조로워요: {safe_md(why)} — 일부 문장은 다른 끝말로 맺거나 "
+            f"두 문장을 '~하고', '~하며'로 이어 주세요(🛠️ 더 고치기의 어미 다듬기로도 고칠 수 있어요)."
+        )
+    return int(bool(why))
+
+
 def render_polish_button(
     state_key: str,
     limit_chars: int | None,
@@ -4767,6 +4811,7 @@ def render_activity_check(
         + len(chk["style_endings"])
         + int(bool(over))
         + n_mods
+        + render_ending_variety(draft)
     )
     if ai_tell:
         render_activity_ai_tell(sec, draft, inputs)
@@ -7585,6 +7630,7 @@ else:
             st.warning(
                 f"✍️ 개조식 종결 점검: 명사형(~함·~임)이 아닌 종결 {len(_chk['style_endings'])}곳 — {_ex}"
             )
+        _n_variety = render_ending_variety(draft)
 
         draft_findings = rule_recheck_cached(draft, custom_words)
         if draft_findings:
@@ -7636,6 +7682,7 @@ else:
             + len(_chk["style_endings"])
             + int(over_neis_limit(draft, neis_limit))
             + _n_mods
+            + _n_variety
             + len(memo_missing)
             + len(_rep)
         )

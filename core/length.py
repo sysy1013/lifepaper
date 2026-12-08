@@ -246,6 +246,10 @@ def auto_expand(
     }
 
 
+# '✨ 풍부하게 늘리기' 결과 아래에 보이는 확인 안내(쉬운 말).
+EXPAND_REVIEW_TIP = "풀어 쓴 문장이 실제 활동과 맞는지 확인해 주세요"
+
+
 def auto_expand_note(final: int, unit: str) -> str:
     """자동 보정이 일어났을 때 결과 위 한 줄."""
     return f"입력 내용 안에서 분량을 {final:,}{unit_label(unit)}로 보강했어요"

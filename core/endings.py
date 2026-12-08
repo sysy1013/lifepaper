@@ -133,6 +133,10 @@ _CLAIM_RE = re.compile(
 )
 
 
+# ENDING_RULES가 금지하는 맺음(평가형). 다듬기·어미 바꾸기 결과에 새로 생기면 실패.
+_BANNED_ENDING_RE = re.compile(r"돋보(?:임|였|이는)|인상적(?:임|이었|인)")
+
+
 def _digit_in(tok: str, text: str) -> bool:
     """숫자 토큰이 text에 경계까지 맞게 있는가 ('3'이 '30' 안에 있는 것은 아님)."""
     return bool(re.search(r"(?<![\d.,])" + re.escape(tok) + r"(?![\d]|[.,]\d)", text))
@@ -225,6 +229,8 @@ def validate_polish(
          맺음 삭제로 짧아지는 것은 넉넉히 허용), 한도(limit_chars 글자·limit_chars*3 NEIS Byte) 이내
          (원문이 이미 한도를 넘었으면 원문보다 늘지 않음)
       f) 원문(before)·입력 자료(source)에 없던 평가 부사·정도 수식어가 새로 생기지 않음
+      g) '돋보임'·'인상적임' 맺음이 새로 생기지 않음
+      h) 원문에 종결 어미 연속·몰림(ending_variety_reason)이 있었으면 나아져야 함
       c) AI 티가 나아짐: 점수가 오르지 않고, 원문에 '같은 어미 반복'이 있었으면 그 비율이 줄어듦,
          없었으면 점수가 줄어듦
       d) 숫자·따옴표/낫표 표현·마스킹 토큰·영문 낱말이 모두 남고 새 숫자가 없음
@@ -283,6 +289,15 @@ def validate_polish(
     mods_fixed = bool(source) and len(ungrounded_modifiers(after, source)) < len(
         ungrounded_modifiers(before, source)
     )
+    vb = ending_variety_reason(before)
+    if (
+        vb
+        and not ending_variety_improved(before, after)
+        and not (a_score < b_score or mods_fixed)
+    ):
+        # 어미 연속·몰림만 있던 글: 그 문제가 나아져야 통과. 요약·평가 맺음 삭제 등 다른 개선이
+        # 있으면(점수 하락·수식어 제거) 그 개선은 살린다 — 남은 단조로움은 고칠 곳 목록에 뜬다.
+        reasons.append(f"종결 어미 연속·몰림이 줄지 않음({ending_variety_reason(after)})")
     if a_score > b_score:
         reasons.append(f"AI 티 점수가 오름({b_score}→{a_score})")
     elif mods_fixed:
@@ -293,6 +308,8 @@ def validate_polish(
                 f"같은 어미 반복이 줄지 않음(「~{bs['top']}」 {bs['top_count']}회 → "
                 f"「~{as_['top']}」 {as_['top_count']}회)"
             )
+    elif vb:
+        pass  # 위에서 어미 연속·몰림 개선 여부로 판정함
     elif a_score >= b_score:
         reasons.append(f"AI 티 점수가 줄지 않음({b_score}→{a_score})")
 
@@ -303,6 +320,14 @@ def validate_polish(
             after if fact_after is None else fact_after,
         )
     )
+
+    # g) 금지 맺음('돋보임'·'인상적임')이 새로 생기지 않음(어미를 바꾸다 생기는 경우 차단)
+    new_banned = sorted(
+        {m.group() for m in _BANNED_ENDING_RE.finditer(after)}
+        - {m.group() for m in _BANNED_ENDING_RE.finditer(before)}
+    )
+    if new_banned:
+        reasons.append("쓰지 않는 맺음말이 생김: " + ", ".join(f"「{w}」" for w in new_banned))
 
     # e) 개조식 종결
     eb, ea = non_nominal_endings(before), non_nominal_endings(after)
@@ -348,9 +373,75 @@ def length_guard_reason(
     return " / ".join(probs)
 
 
+# 종결 어미 다양성(결정적 검사). ENDING_RULES(프롬프트)와 같은 기준을 로컬에서 센다.
+# - 같은 어미(ending_key)가 ENDING_MAX_RUN 문장을 넘게 연달아 나오면 실패
+#   ('진행함. 확인함. 완성함.' = 「~함」 3연속).
+# - 문장 3개 이상에서 한 어미 비중 50% 초과(문장 5개 이상이면 40% 초과)면 실패.
+ENDING_MAX_RUN = 2
+ENDING_SHARE_MIN_SENTS = 3
+ENDING_SHARE_MAX = 0.5
+ENDING_SHARE_MAX_LONG = 0.4
+ENDING_SHARE_LONG_SENTS = 5
+
+
+def _ending_keys(text: str) -> list[str]:
+    return [e for e in (_ending(s) for s in _sentences(text or "")) if e]
+
+
+def _longest_run(keys: list[str]) -> tuple[str, int]:
+    best_key, best, cur = "", 0, 0
+    for i, k in enumerate(keys):
+        cur = cur + 1 if i and keys[i - 1] == k else 1
+        if cur > best:
+            best_key, best = k, cur
+    return best_key, best
+
+
+def ending_variety_metrics(text: str) -> dict:
+    """{n, run_key, run, top, top_count, share} — 종결 어미 연속·몰림 수치."""
+    keys = _ending_keys(text)
+    run_key, run = _longest_run(keys)
+    top, top_count = Counter(keys).most_common(1)[0] if keys else ("", 0)
+    return {
+        "n": len(keys),
+        "run_key": run_key,
+        "run": run,
+        "top": top,
+        "top_count": top_count,
+        "share": (top_count / len(keys)) if keys else 0.0,
+    }
+
+
+def ending_variety_reason(text: str) -> str:
+    """종결 어미가 단조로우면 쉬운 말 사유, 아니면 "" (API 불필요·결정적)."""
+    m = ending_variety_metrics(text)
+    probs = []
+    if m["run"] > ENDING_MAX_RUN:
+        probs.append(f"「~{m['run_key']}」으로 끝나는 문장이 {m['run']}개 연달아 나옴")
+    if m["n"] >= ENDING_SHARE_MIN_SENTS:
+        cap = ENDING_SHARE_MAX_LONG if m["n"] >= ENDING_SHARE_LONG_SENTS else ENDING_SHARE_MAX
+        if m["share"] > cap:
+            probs.append(
+                f"「~{m['top']}」 어미가 {m['n']}문장 중 {m['top_count']}문장"
+                f"({round(m['share'] * 100)}%)에 몰림"
+            )
+    return " / ".join(probs)
+
+
+def ending_variety_improved(before: str, after: str) -> bool:
+    """after가 before보다 어미 연속·몰림이 나아졌는가(문제가 사라졌거나, 한쪽이 줄고 다른 쪽이 늘지 않음)."""
+    if not ending_variety_reason(after):
+        return True
+    b, a = ending_variety_metrics(before), ending_variety_metrics(after)
+    return (a["run"] < b["run"] and a["share"] <= b["share"]) or (
+        a["share"] < b["share"] and a["run"] <= b["run"]
+    )
+
+
 def needs_polish(text: str, min_score: int = 30, source: str | None = None) -> bool:
     """자동 다듬기 대상: '같은 어미 반복'·역량형/요약형 맺음이 있거나, AI 티 점수가 min_score
-    이상이거나, 입력 자료(source)에 없는 평가 부사·수식어가 있음."""
+    이상이거나, 입력 자료(source)에 없는 평가 부사·수식어가 있거나, 종결 어미가 연달아
+    같거나 한 어미에 몰림(ending_variety_reason)."""
     if not (text or "").strip():
         return False
     rep = ai_tell_report(text)
@@ -359,6 +450,7 @@ def needs_polish(text: str, min_score: int = 30, source: str | None = None) -> b
         bool(kinds & {"repeated_ending", "summary_closing"})
         or rep["score"] >= min_score
         or bool(ungrounded_modifiers(text, source))
+        or bool(ending_variety_reason(text))
     )
 
 

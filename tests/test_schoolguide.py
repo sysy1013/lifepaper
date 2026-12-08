@@ -198,6 +198,11 @@ CALLS = {
         "ADJUST_SYSTEM_PROMPT",
         "BAN",  # 문체 전용 호출은 compact 지침(금지 섹션만) — 비용 감사 2차(의도 변경)
     ),
+    "adjust_enrich": (
+        lambda: gemini.adjust_length_with_gemini("실험을 정리함.", 300, "k", retry=False, enrich=True),
+        "ENRICH_SYSTEM_PROMPT",
+        "BAN",  # 풍부하게 늘리기도 같은 compact 지침(기재 금지 섹션) 적용
+    ),
     "rewrite": (
         lambda: gemini.rewrite_with_gemini("실험을 정리함.", [], "", "k"),
         "REWRITE_SYSTEM_PROMPT",

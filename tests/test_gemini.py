@@ -501,6 +501,32 @@ def test_ending_rules_consistent():
     assert "40%" in _g.ENDING_RULES and "'돋보임', '인상적임'" in _g.ENDING_RULES
 
 
+def test_ending_rules_diversity_strengthened():
+    """종결 어미 다양화 강화 + 기존 금지·사실 보존 원칙 유지."""
+    r = _g.ENDING_RULES
+    # 기존 유지
+    assert "40% 이상을 차지하지 않게" in r and "두 번 연달아 쓰지 않는다" in r
+    assert "입력 자료의 동사를 그대로 쓴다" in r and "1번 이하" in r
+    assert "역량·능력·자질·면모·자세·소양" in r and "'돋보임', '인상적임'은 쓰지 않는다" in r
+    # 추가
+    assert "5개 이상이면 서로 다른 종결 어미를 3종 이상" in r
+    for e in ("~함", "~음", "~임", "~됨", "~했음", "~였음", "~하고자 함"):
+        assert e in r, e
+    assert "입력 동사나 사실을 바꾸지 않는다" in r
+    assert "~하고, ~하며, ~한 뒤" in r
+    # AI 티 상투 꼴·평가 어미는 예시 풀에 넣지 않는다
+    pool = next(l for l in r.splitlines() if "쓸 수 있는 명사형 종결 꼴" in l)
+    for bad in ("모습을 보임", "돋보임", "인상적임", "역량이 드러남"):
+        assert bad not in pool, bad
+    # 생성·재작성·늘리기·다듬기·활동·대안 프롬프트가 모두 같은 규칙을 공유
+    for p in (
+        _g.DRAFT_SYSTEM_PROMPT, _g.REWRITE_SYSTEM_PROMPT, _g.ADJUST_SYSTEM_PROMPT,
+        _g.ENRICH_SYSTEM_PROMPT, _g.POLISH_SYSTEM_PROMPT, _g.ALTERNATIVES_SYSTEM_PROMPT,
+        _g.build_activity_system_prompt("career"),
+    ):
+        assert r in p
+
+
 def test_adjust_prompt_rules_and_sentence_guidance(monkeypatch):
     p = _g.ADJUST_SYSTEM_PROMPT
     assert "대상·방법·순서" in p and "그 길이에서 멈춘다" in p
@@ -517,6 +543,57 @@ def test_adjust_prompt_rules_and_sentence_guidance(monkeypatch):
     _g.adjust_length_with_gemini("원문임.", 110, "k")
     assert "약 2문장(문장당 40~70자)" in sent[0]
     assert "목표보다 107자 적으므로 약 107자를 더 늘려라" in sent[1]
+    # 기본(사실 그대로) 재시도 문구는 예전 그대로
+    assert "(원문 사실만으로 더 늘릴 수 없으면 그대로 둔다)" in sent[1]
+    assert "목적·과정" not in sent[1]
+
+
+_STRICT_RULE2 = (
+    "2. 늘릴 때: 원문에 이미 있는 사실의 대상·방법·순서만 더 자세히 풀어 쓴다.\n"
+    "   원문에 없는 새로운 사실(수치, 자료명, 활동, 수상, 결과)을 지어내지 않는다.\n"
+    "   원문에 없는 감정·깨달음·배운 점·앞으로의 전망을 새로 쓰지 않는다.\n"
+    "   원문 정보만으로 더 늘릴 수 없으면 억지로 채우지 말고 그 길이에서 멈춘다.\n"
+)
+
+
+def test_adjust_prompt_strict_mode_unchanged():
+    """기본 늘리기(사실 그대로)는 예전 규칙 원문 그대로 — 풍부 모드 문구가 섞이지 않음."""
+    p = _g.ADJUST_SYSTEM_PROMPT
+    assert _STRICT_RULE2 in p
+    assert "풍부하게" not in p and "학업·진로 탐구" not in p
+
+
+def test_enrich_prompt_rich_but_guarded():
+    """풍부 모드: 목적·과정·탐구 연결 풀어 쓰기 허용 + 지어내기·감정·수식어 채우기 금지·멈춤 유지."""
+    p = _g.ENRICH_SYSTEM_PROMPT
+    for s in ("풍부하게 풀어 쓴다", "목적·배경", "과정의 단계", "학업·진로 탐구와 이어지는 지점",
+              "원문에 이미 있는 내용 범위", "단계별로 나누어"):
+        assert s in p, s
+    for s in ("수치", "고유명사(자료명·책·기관·인명)", "활동, 수상, 결과", "지어내지 않는다",
+              "감정·깨달음·배운 점·앞으로의 전망을 새로 쓰지 않는다",
+              "빈 분량을 채우지 않는다", "그 길이에서 멈춘다", "차례 수·횟수", "개조식 명사형 어미"):
+        assert s in p, s
+    assert _g.HUMANIZE_RULES in p and _g.ENDING_RULES in p and _g.INPUT_GUARD_RULES in p
+
+
+def test_adjust_enrich_flag_selects_prompt(monkeypatch):
+    seen = []
+    monkeypatch.setattr(_g, "_make_model", lambda *a, **k: object())
+    real_new = _g._new_model
+
+    def spy(api_key, system, **kw):
+        seen.append(system)
+        return real_new(api_key, system, **kw)
+
+    monkeypatch.setattr(_g, "_new_model", spy)
+    sent = []
+    outs = iter(["짧음.", "조금 더 긴 결과임.", "짧음."])
+    monkeypatch.setattr(_g, "_gemini_text", lambda m, p, *a, **k: sent.append(p) or next(outs))
+    _g.adjust_length_with_gemini("원문임.", 110, "k", enrich=True)
+    assert "풍부하게 늘리기 원칙" in seen[0]
+    assert "목적·과정" in sent[1] and "새 사실·수치·고유명사·수식어로 채우지 말고" in sent[1]
+    _g.adjust_length_with_gemini("원문임.", 110, "k", retry=False)
+    assert "풍부하게 늘리기 원칙" not in seen[1] and "[조절 원칙]" in seen[1]
 
 
 def test_proofread_prompt_rules():

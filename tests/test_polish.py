@@ -187,7 +187,8 @@ def test_activity_masked_auto_path(fake):
 
 # ── 모든 생성 프롬프트에 HUMANIZE_RULES 주입 ──
 def test_humanize_rules_injected_everywhere(fake):
-    for p in (gemini.DRAFT_SYSTEM_PROMPT, gemini.REWRITE_SYSTEM_PROMPT, gemini.ADJUST_SYSTEM_PROMPT):
+    for p in (gemini.DRAFT_SYSTEM_PROMPT, gemini.REWRITE_SYSTEM_PROMPT, gemini.ADJUST_SYSTEM_PROMPT,
+              gemini.ENRICH_SYSTEM_PROMPT):
         assert HUMANIZE_RULES in p
     assert HUMANIZE_RULES in gemini.build_activity_system_prompt("career")
     fake["outputs"] = ["초안을 정리함.", "다시 정리함.", "줄여 정리함."]

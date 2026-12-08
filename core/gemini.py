@@ -681,7 +681,11 @@ ENDING_RULES = """[종결 어미 원칙 — 종결 어미에 관해서는 위 �
    - 관찰한 장면·변화를 주어로 ~드러남, ~보임을 쓸 수 있으나 두 어미를 합쳐 글 전체에서 1번 이하로 쓴다. 역량·능력·자질·면모·자세·소양을 주어로 한 평가 문장(~하는 역량이 드러남)은 쓰지 않는다.
    - 상태·성격: ~임으로 맺는다.
 2. 같은 종결 어미가 전체 문장 수의 40% 이상을 차지하지 않게 하고, 같은 어미로 끝나는 문장을 두 번 연달아 쓰지 않는다.
-3. '돋보임', '인상적임'은 쓰지 않는다."""
+3. 문장이 5개 이상이면 서로 다른 종결 어미를 3종 이상 쓰고, 한 어미에 몰리지 않게 돌려 쓴다.
+   쓸 수 있는 명사형 종결 꼴: ~함, ~음, ~임, ~됨, ~했음, ~였음, ~하고자 함(확인함·정리함·제시함처럼 입력 자료의 동사에 붙여 쓴다).
+   ~보임·~드러남은 1번의 '두 어미 합쳐 1번 이하' 제한을 그대로 따른다.
+4. 어미를 바꾸려고 입력 동사나 사실을 바꾸지 않는다. 같은 어미가 이어지면 연결 어미(~하고, ~하며, ~한 뒤)로 두 문장을 한 문장으로 이어 반복을 줄인다.
+5. '돋보임', '인상적임'은 쓰지 않는다."""
 
 
 
@@ -1915,6 +1919,31 @@ ADJUST_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기�
 아래 문장 원칙은 줄이거나 풀어 쓰며 새로 고치는 부분에 적용한다(사실 유지·목표 분량이 우선).
 """ + HUMANIZE_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
 
+# '✨ 풍부하게 늘리기' 전용(늘리기만). 기본 늘리기(ADJUST_SYSTEM_PROMPT)는 그대로 두고,
+# 원문 사실 범위 안에서 목적·과정·탐구 연결을 더 풀어 쓰는 것만 추가로 허용한다.
+# 결과는 기본 모드와 같은 로컬 가드(새 숫자·성과·근거 없는 수식어 차단)를 그대로 거친다.
+ENRICH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기부 문장 분량 조절 전문가다.
+원문의 사실·내용·개조식 문체를 그대로 유지하면서 목표 글자 수(공백 포함)에 맞게 본문을 늘린다.
+
+[풍부하게 늘리기 원칙]
+1. 원문에 이미 있는 사실(활동·주제·행동)을 조금 풍부하게 풀어 쓴다.
+   원문에 이미 있는 내용 범위에서 ① 그 활동의 목적·배경 ② 수행 방법과 과정의 단계(대상·방법·순서)
+   ③ 그 활동이 학업·진로 탐구와 이어지는 지점을 자세한 문장으로 풀어 쓴다.
+2. 허용: 같은 활동을 더 자세히 서술하기, 원문에 있는 행동을 단계별로 나누어 쓰기.
+   단계는 '~한 뒤 ~하고'처럼 이어 쓰고, 원문에 없는 차례 수·횟수('두 번째', '세 차례')를 붙이지 않는다.
+3. 금지: 원문에 없는 새로운 사실(수치, 고유명사(자료명·책·기관·인명), 활동, 수상, 결과)을 지어내지 않는다.
+   원문에 없는 감정·깨달음·배운 점·앞으로의 전망을 새로 쓰지 않는다.
+   평가 부사·정도 수식어(꼼꼼히, 적극적으로, 심층적으로 등)를 덧붙여 빈 분량을 채우지 않는다.
+4. 원문 정보만으로 더 늘릴 수 없으면 억지로 채우지 말고 그 길이에서 멈춘다.
+5. 개조식 명사형 어미와 문장 순서를 최대한 유지한다.
+6. 목표 글자 수 ±5% 이내로 맞춘다(단, 위 3·4번이 우선).
+
+[출력 규칙]
+- 늘린 본문만 출력한다. 설명·제목·서식을 붙이지 않는다.
+
+아래 문장 원칙은 풀어 쓰며 새로 쓰는 부분에 적용한다(사실 유지·목표 분량이 우선).
+""" + HUMANIZE_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
+
 # 분량 조절 시 문장 수 안내: 생기부 문장 하나를 40~70자(평균 약 55자)로 본다.
 ADJUST_CHARS_PER_SENTENCE = 55
 ADJUST_SENTENCE_MIN_CHARS = 40
@@ -1936,16 +1965,19 @@ def adjust_length_with_gemini(
     retry: bool = True,
     model: str | None = None,
     guide_mode: str | None = None,
+    enrich: bool = False,
 ) -> str:
     """본문을 목표 글자 수(공백 포함)에 맞게 조절한다. retry면 크게 벗어날 때 1회 재조정.
 
     글을 줄이고 늘리는 단순 편집이라 사고(thinking)를 끈다(켜면 호출당 수십 초 걸림).
     core.length.adjust_to_target이 결과를 직접 재어 재시도하므로 그쪽에서는 retry=False로 부른다.
     guide_mode: 본교 지침 발췌 모드(행특 등, 없으면 공통).
+    enrich: '✨ 풍부하게 늘리기' — ENRICH_SYSTEM_PROMPT(원문 사실의 목적·과정·탐구 연결 풀어 쓰기)를 쓴다.
     """
+    system = ENRICH_SYSTEM_PROMPT if enrich else ADJUST_SYSTEM_PROMPT
     llm = _new_model(
         api_key,
-        _sg.with_guide(ADJUST_SYSTEM_PROMPT, guide_mode or _sg.MODE_COMMON, compact=True),
+        _sg.with_guide(system, guide_mode or _sg.MODE_COMMON, compact=True),
         model=model,
         temperature=0.3,
         thinking=False,
@@ -1962,9 +1994,11 @@ def adjust_length_with_gemini(
         if delta > 0:
             direction = f"목표보다 {delta}자 많으므로 약 {delta}자를 더 줄여라"
         else:
-            direction = (
-                f"목표보다 {-delta}자 적으므로 약 {-delta}자를 더 늘려라"
-                "(원문 사실만으로 더 늘릴 수 없으면 그대로 둔다)"
+            direction = f"목표보다 {-delta}자 적으므로 약 {-delta}자를 더 늘려라" + (
+                "(원문에 있는 활동의 목적·과정·탐구와 이어지는 지점을 풀어 쓰되, "
+                "새 사실·수치·고유명사·수식어로 채우지 말고 원문 사실만으로 더 늘릴 수 없으면 그대로 둔다)"
+                if enrich
+                else "(원문 사실만으로 더 늘릴 수 없으면 그대로 둔다)"
             )
         retry_prompt = (
             f"{_wrap_sections([f'[원문 — 공백 포함 {len(result)}자]{chr(10)}{result}'])}\n\n"
@@ -2431,10 +2465,11 @@ def _polish_prompt(
 
     modifiers: 입력 자료에 없는 평가 부사·수식어(고정 어휘 목록에서만 나오므로 개인정보 없음).
     """
-    from core.endings import ending_stats
+    from core.endings import ending_stats, ending_variety_reason
 
     rep = ai_tell_report(text or "")
     st = ending_stats(text)
+    variety = ending_variety_reason(text)
     parts = [
         _wrap_sections([f"[원문 — 공백 포함 {len(text)}자, {neis_bytes(text)}Byte]\n{text}"])
     ]
@@ -2458,6 +2493,12 @@ def _polish_prompt(
     if st["top_count"]:
         parts.append(
             f"[현재 종결 어미]\n「~{st['top']}」 {st['top_count']}/{st['sentences']}문장 — 내용에 맞게 다양하게 바꿀 것"
+        )
+    if variety:
+        parts.append(
+            f"[종결 어미 연속·몰림 — 고칠 것]\n{variety}\n"
+            "같은 어미가 세 문장 연달아 나오지 않게, 한 어미가 절반을 넘지 않게 고친다. "
+            "어미만 바꾸거나 연결 어미(~하고, ~하며, ~한 뒤)로 문장을 잇고, 동사·사실·숫자는 그대로 둔다."
         )
     hints = [f"- {f['title']}: {f['hint']}" for f in rep["findings"]]
     if hints:

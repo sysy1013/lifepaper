@@ -59,6 +59,32 @@ def test_guard_passes_realistic_paraphrase():
     assert _guard(DRAFT.replace("관찰하여", "살펴보며")) == ""
 
 
+# 풍부한 풀어쓰기(목적·과정 단계·탐구와 이어지는 지점, 새 사실 없음) — 가드 통과해야 함
+RICH_PARAPHRASE = (
+    "산과 염기가 만나 중화되는 지점을 직접 확인하려는 목적으로 중화 반응 실험에 참여함. "
+    "용액에 지시약을 넣고 색 변화를 관찰한 뒤 색이 바뀌는 순간을 기준으로 당량점을 찾음. "
+    "실험을 마친 뒤 과정을 처음부터 되짚으며 측정과 조작 단계에서 오차가 생긴 원인을 분석함. "
+    "실험 결과를 친구들에게 설명하며 모둠 안에서 역할을 나누어 자료를 정리하고, "
+    "이 과정을 화학 반응을 탐구하는 활동과 이어 정리함."
+)
+
+
+def test_guard_passes_rich_purpose_process_paraphrase():
+    assert _guard(RICH_PARAPHRASE) == ""
+
+
+@pytest.mark.parametrize(
+    "extra,word",
+    [
+        (" 두 번째 단계로 적정을 다시 함.", "숫자"),
+        (" 담당 교수의 조언을 받아 보고서를 보완함.", "사실"),
+        (" 꼼꼼히 기록함.", "수식어"),
+    ],
+)
+def test_guard_still_blocks_rich_paraphrase_with_fabrication(extra, word):
+    assert word in _guard(RICH_PARAPHRASE + extra)
+
+
 @pytest.mark.parametrize(
     "cand,word",
     [
@@ -198,6 +224,14 @@ def _infos(at):
     return " ".join(str(i.value) for i in at.info)
 
 
+REVIEW_TIP = "풀어 쓴 문장이 실제 활동과 맞는지 확인해 주세요"
+ENRICH_BTN = "풍부하게 늘리기"
+
+
+def _captions(at):
+    return " ".join(str(c.value) for c in at.caption)
+
+
 def _ack_all(at):
     for cb in at.checkbox:
         if "위험 신호를 확인했고" in str(cb.label) and not cb.value:
@@ -235,12 +269,13 @@ def test_rich_input_no_questions_until_short(make_app, monkeypatch):
     calls = []
     small = RICH_DRAFT + " 실의 길이를 바꾸어 다섯 번 반복 측정함."
     monkeypatch.setattr(
-        gemini, "adjust_length_with_gemini", lambda t, n, k, **kw: calls.append(n) or small
+        gemini, "adjust_length_with_gemini", lambda t, n, k, **kw: calls.append((n, kw)) or small
     )
     at = make_app()
     _run(at, lambda a: _setup(a, RICH, RICH_DRAFT))
     assert not set(SUPP) & _keys(at)
     assert _btn(at, EXPAND_BTN).proto.type == "primary"
+    assert _btn(at, ENRICH_BTN).proto.type != "primary"  # 나란히, 주 버튼은 하나
 
     def go(at):
         _ack_all(at)
@@ -252,6 +287,8 @@ def test_rich_input_no_questions_until_short(make_app, monkeypatch):
     infos = _infos(at)
     assert f"{len(small)}자까지 늘렸어요" in infos and "아래 질문" in infos  # 조금 늘어남
     assert set(SUPP) <= _keys(at)
+    assert REVIEW_TIP not in _captions(at)  # 사실 그대로 늘리기엔 풍부 모드 안내 없음
+    assert calls and not any(kw.get("enrich") for _n, kw in calls)  # 기본 버튼 = 엄격 모드
 
 
 def test_zero_gain_says_could_not(make_app, monkeypatch):
@@ -271,6 +308,53 @@ def test_zero_gain_says_could_not(make_app, monkeypatch):
     infos = _infos(at)
     assert "더 늘릴 수 없었어요" in infos and f"{len(DRAFT)}자" in infos
     assert "까지 늘렸어요" not in infos
+    assert REVIEW_TIP not in _captions(at)  # 안 늘었으면 확인 안내 없음
+
+
+def test_enrich_button_uses_enrich_mode_and_shows_tip(make_app, monkeypatch):
+    seen = []
+    rich = DRAFT + " 이 과정을 화학 반응을 탐구하는 활동과 이어 정리함."
+    monkeypatch.setattr(
+        gemini, "adjust_length_with_gemini",
+        lambda t, n, k, **kw: seen.append((t, kw)) or rich,
+    )
+    at = make_app()
+
+    def go(at):
+        _setup(at)
+        _ack_all(at)
+        _btn(at, ENRICH_BTN).click().run()
+
+    _run(at, go)
+    assert not at.exception
+    assert seen and all(kw.get("enrich") is True for _t, kw in seen)
+    assert at.session_state["draft_text"] == rich
+    assert REVIEW_TIP in _captions(at)
+
+
+def test_enrich_button_same_guard(make_app, monkeypatch):
+    """풍부 모드도 같은 가드: 새 숫자·성과를 지어낸 결과는 쓰지 않는다."""
+    monkeypatch.setattr(
+        gemini, "adjust_length_with_gemini",
+        lambda t, n, k, **kw: DRAFT + " 교내 대회에서 적정을 3회 반복해 수상함.",
+    )
+    at = make_app()
+
+    def go(at):
+        _setup(at)
+        _ack_all(at)
+        _btn(at, ENRICH_BTN).click().run()
+
+    _run(at, go)
+    assert not at.exception
+    assert at.session_state["draft_text"] == DRAFT
+    assert REVIEW_TIP not in _captions(at)
+
+
+def test_enrich_button_respects_risk_gate(make_app):
+    at = make_app()
+    _run(at, _setup)
+    assert _btn(at, ENRICH_BTN).disabled == _btn(at, EXPAND_BTN).disabled
 
 
 def test_enough_gain_success_no_questions(make_app, monkeypatch):
