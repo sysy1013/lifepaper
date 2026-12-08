@@ -1,5 +1,5 @@
-# 생기부 도우미 — 담백한 뉴트럴 + 인디고 포인트 1색
-# 흰 바탕 · 회색 채움 입력창 · 1px 헤어라인 · 인디고(주요 동작·선택·포커스)만 강조.
+# 생기부 도우미 — Notion 디자인 시스템 각색 (docs/design-spec.md)
+# 따뜻한 뉴트럴 · 1px 헤어라인 · 보라(#5645D4) 포인트 1색(주요 동작·선택·포커스) · 링크는 파랑으로 역할 분리.
 # 라이트/다크를 모두 정의해 기기 설정(prefers-color-scheme)을 따른다.
 # 외부 웹폰트는 불러오지 않는다(제3자 요청 차단). 글꼴 이름은 기기에 설치된 경우에만 쓰인다.
 [theme]
@@ -7,52 +7,56 @@ font = "Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', syst
 headingFont = "Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', system-ui, sans-serif"
 headingFontWeights = [700, 700, 700, 600, 600, 600]
 headingFontSizes = ["1.75rem", "1.375rem", "1.125rem", "1rem", "0.9375rem", "0.875rem"]
-baseRadius = "12px"
-buttonRadius = "12px"
+baseRadius = "8px"
+buttonRadius = "8px"
 showWidgetBorder = false
 
 [theme.light]
-primaryColor = "#3B5BDB"
+primaryColor = "#5645D4"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F2F4F6"
-textColor = "#191F28"
-linkColor = "#3B5BDB"
-borderColor = "#E5E8EB"
-dataframeBorderColor = "#E5E8EB"
-dataframeHeaderBackgroundColor = "#F7F8FA"
+secondaryBackgroundColor = "#F6F5F4"
+textColor = "#1A1A1A"
+linkColor = "#005BAB"
+borderColor = "#E5E3DF"
+dataframeBorderColor = "#E5E3DF"
+dataframeHeaderBackgroundColor = "#FAFAF9"
 redColor = "#D92D20"
 orangeColor = "#E04F16"
 yellowColor = "#DC6803"
-blueColor = "#3B5BDB"
+blueColor = "#0075DE"
 greenColor = "#079455"
+violetColor = "#5645D4"
 # 노랑·초록 기본색은 채움(아이콘·배지 바탕)용이라 그대로 두고, 글자로 쓰일 때
 # (st.warning/st.success 본문, :yellow[]·:green[] 등)만 AA 대비색으로 고정한다.
 # 흰 바탕 대비: #B54708 5.43:1, #067647 5.69:1 (기본 yellowColor를 글자로 쓰면 3.49:1).
+# 파랑(정보 알림) 글자 #005BAB 6.81:1.
 yellowTextColor = "#B54708"
 greenTextColor = "#067647"
+blueTextColor = "#005BAB"
 
 [theme.light.sidebar]
-backgroundColor = "#F9FAFB"
-secondaryBackgroundColor = "#EDEFF2"
+backgroundColor = "#F7F6F3"
+secondaryBackgroundColor = "#EDEBE7"
 
 [theme.dark]
-primaryColor = "#4263EB"
-backgroundColor = "#0F1115"
-secondaryBackgroundColor = "#1D2129"
-textColor = "#E8EAED"
-linkColor = "#91A7FF"
-borderColor = "#262B33"
-dataframeBorderColor = "#262B33"
-dataframeHeaderBackgroundColor = "#161A20"
+primaryColor = "#6152DB"
+backgroundColor = "#191919"
+secondaryBackgroundColor = "#252525"
+textColor = "#E9E9E7"
+linkColor = "#5AA9F0"
+borderColor = "#2F2F2F"
+dataframeBorderColor = "#2F2F2F"
+dataframeHeaderBackgroundColor = "#202020"
 redColor = "#F97066"
 orangeColor = "#F38744"
 yellowColor = "#FDB022"
-blueColor = "#91A7FF"
+blueColor = "#5AA9F0"
 greenColor = "#47CD89"
+violetColor = "#B4A9F7"
 
 [theme.dark.sidebar]
-backgroundColor = "#13161B"
-secondaryBackgroundColor = "#1D2129"
+backgroundColor = "#202020"
+secondaryBackgroundColor = "#2A2A2A"
 
 # 업로드 파일 최대 크기(MB). 생기부 PDF·캡처 이미지면 충분하고, 과대 업로드로 메모리를 잡아먹지 않게 줄인다.
 [server]

@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""생기부 도우미 디자인 시스템 — 담백한 뉴트럴 + 인디고 포인트 1색.
+"""생기부 도우미 디자인 시스템 — Notion 디자인 시스템 각색(docs/design-spec.md).
 
 색·폰트의 기본값은 .streamlit/config.toml([theme.light]/[theme.dark])이 정하고,
 여기서는 Streamlit 테마가 다루지 못하는 부분(헤더·단계 제목·판정 요약·
 세그먼트형 라디오·입력 포커스·알림 톤)만 CSS로 보강한다.
 
-- 뉴트럴: 흰 바탕 · 회색 채움 입력창 · 1px 헤어라인
-- 포인트: 인디고(#3B5BDB) — 주요 버튼·선택 상태·단계 번호·포커스 링에만 쓴다
+- 뉴트럴: 흰 바탕 · 따뜻한 회색 면 · 1px 헤어라인 · 버튼/입력 8px · 카드 12px 모서리
+- 포인트: 보라(#5645D4) — 주요 버튼 채움·로고·현재 단계/선택 상태·포커스 링에만 쓴다
+- 조용한 안내(.lp-note): 뉴트럴 옅은 면 + 헤어라인 + 왼쪽 회색 띠 — 경고(st.warning)보다 약해 보이게
 - 판정 색: 옅은 바탕 + 진한 글자(WCAG AA) — 기재 불가 빨강 · 수정 필요 주황 ·
-  확인 필요/교사 판단 필요 호박 · 권고 슬레이트 · 통과 초록
+  확인 필요/교사 판단 필요 호박 · 권고 따뜻한 회색 · 통과 초록
 - 글꼴은 기기에 설치된 한글 산세리프만 쓴다 — 외부 웹폰트 요청 없음
 
 여기서 렌더하는 HTML은 모두 코드가 정한 정적 문자열이다. 동적 값은 html.escape를 거친다.
@@ -26,39 +27,43 @@ _CSS = """
   --lp-sans: Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR",
              system-ui, -apple-system, sans-serif;
 
+  /* Notion 계열 따뜻한 뉴트럴 — 대비(흰 바탕): 본문 17.4 · 보조 12.3 · 흐림 6.8 */
   --lp-bg: #FFFFFF;
   --lp-surface: #FFFFFF;
-  --lp-subtle: #F7F8FA;
-  --lp-sunken: #F2F4F6;
-  --lp-text: #191F28;
-  --lp-text-2: #4E5968;
-  --lp-muted: #646F7C;
-  --lp-line: #E5E8EB;
-  --lp-line-strong: #D1D6DB;
+  --lp-subtle: #FAFAF9;
+  --lp-sunken: #F6F5F4;
+  --lp-text: #1A1A1A;
+  --lp-text-2: #37352F;
+  --lp-muted: #5D5B54;
+  --lp-line: #E5E3DF;
+  --lp-line-strong: #C8C4BE;
 
-  --lp-accent: #3B5BDB;
-  --lp-accent-hover: #364FC7;
-  --lp-accent-text: #3B5BDB;
-  --lp-accent-soft: #EDF2FF;
-  --lp-accent-line: #DBE4FF;
+  /* 포인트 보라 — 흰 글자 on accent 6.57:1 / on hover 8.77:1, accent 글자 on 흰 바탕 6.57:1 */
+  --lp-accent: #5645D4;
+  --lp-accent-hover: #4534B3;
+  --lp-accent-text: #5645D4;
+  --lp-accent-soft: #EFEBFB;
+  --lp-accent-line: #DDD5F7;
   --lp-on-accent: #FFFFFF;
-  --lp-ring: 0 0 0 3px rgba(59,91,219,0.20);
+  --lp-ring: 0 0 0 3px rgba(86,69,212,0.22);
 
-  /* 입력창 테두리·라디오 동그라미 등 비텍스트 경계 — 흰 바탕 대비 3.04:1 */
-  --lp-ctl-border: #8B95A1;
+  /* 입력창 테두리·라디오 동그라미 등 비텍스트 경계 — 흰 바탕 4.33:1 · 가라앉은 면 3.97:1 */
+  --lp-ctl-border: #7D7973;
+  /* 보조 버튼·업로드 영역 테두리 — 흰 바탕 3.18:1 (헤어라인 --lp-line은 장식용이라 그대로) */
+  --lp-btn-border: #949089;
   /* 세그먼트형 라디오의 선택된 칸 */
   --lp-seg-on: #FFFFFF;
-  --lp-seg-on-shadow: 0 1px 2px rgba(16,24,40,0.08), 0 1px 6px rgba(16,24,40,0.06);
+  --lp-seg-on-shadow: 0 1px 2px rgba(15,15,15,0.08), 0 1px 6px rgba(15,15,15,0.06);
 
-  --lp-shadow-sm: 0 1px 2px rgba(16,24,40,0.05);
-  --lp-shadow: 0 1px 2px rgba(16,24,40,0.04), 0 6px 16px rgba(16,24,40,0.05);
+  --lp-shadow-sm: 0 1px 2px rgba(15,15,15,0.04);
+  --lp-shadow: 0 1px 2px rgba(15,15,15,0.04), 0 4px 12px rgba(15,15,15,0.06);
 
   /* 판정 — 글자 / 바탕 / 테두리 / 막대(채움) */
   --v-ban: #B42318; --v-ban-bg: #FEF3F2; --v-ban-line: #FECDCA; --v-ban-fill: #F04438;
   --v-fix: #B93815; --v-fix-bg: #FEF6EE; --v-fix-line: #F9DBAF; --v-fix-fill: #EF6820;
   --v-chk: #93370D; --v-chk-bg: #FFFAEB; --v-chk-line: #FEDF89; --v-chk-fill: #F79009;
   --v-jdg: #854A0E; --v-jdg-bg: #FEFBE8; --v-jdg-line: #FDE272; --v-jdg-fill: #EAAA08;
-  --v-adv: #475467; --v-adv-bg: #F2F4F7; --v-adv-line: #E4E7EC; --v-adv-fill: #98A2B3;
+  --v-adv: #5D5B54; --v-adv-bg: #F1F0EE; --v-adv-line: #E5E3DF; --v-adv-fill: #A4A097;
   --v-ok:  #067647; --v-ok-bg:  #ECFDF3; --v-ok-line:  #ABEFC6; --v-ok-fill:  #17B26A;
 }
 /*__LP_DARK_TOKENS__*/
@@ -74,7 +79,7 @@ _CSS = """
 .stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stCaptionContainer"],
 .stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stAlertContainer"],
 .stApp [data-testid="stMarkdownContainer"] :is(p, li, span, div, b, strong) { word-break: keep-all; }
-.stMain [data-testid="stCaptionContainer"] { font-size: 13px; line-height: 1.6; color: var(--lp-muted); }
+.stMain [data-testid="stCaptionContainer"] { font-size: 14px; line-height: 1.6; color: var(--lp-muted); }
 .stMain hr { margin: 24px 0 !important; border-color: var(--lp-line) !important; }
 @media (max-width: 640px) {
   .stMain .block-container { padding-left: 16px; padding-right: 16px; padding-top: 1.5rem; }
@@ -89,8 +94,8 @@ _CSS = """
 .lp-mark {
   flex: none; width: 40px; height: 40px; margin-top: 2px;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 12px; background: var(--lp-accent); color: var(--lp-on-accent);
-  box-shadow: 0 1px 2px rgba(59,91,219,0.30), inset 0 -2px 0 rgba(0,0,0,0.10);
+  border-radius: 8px; background: var(--lp-accent); color: var(--lp-on-accent);
+  box-shadow: 0 1px 2px rgba(15,15,15,0.10), inset 0 -2px 0 rgba(0,0,0,0.12);
 }
 .lp-mark svg { width: 22px; height: 22px; display: block; }
 .lp-hero-text { min-width: 0; }
@@ -106,17 +111,17 @@ _CSS = """
 .lp-hero [data-testid="stHeaderActionElements"],
 .lp-step [data-testid="stHeaderActionElements"] { display: none !important; }
 .lp-hero-tag {
-  font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
-  padding: 6px 10px; border-radius: 999px;
+  font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap;
+  padding: 6px 10px; border-radius: 6px;
   color: var(--lp-accent-text); background: var(--lp-accent-soft);
 }
 .lp-hero-sub { margin: 8px 0 0; font-size: 14.5px; line-height: 1.6; color: var(--lp-muted); }
 @media (max-width: 640px) {
   .lp-hero { gap: 12px; padding-bottom: 16px; margin-bottom: 16px; }
-  .lp-mark { width: 36px; height: 36px; border-radius: 10px; }
+  .lp-mark { width: 36px; height: 36px; border-radius: 8px; }
   .lp-mark svg { width: 20px; height: 20px; }
   .lp-hero-title { font-size: 22px; }
-  .lp-hero-sub { font-size: 13.5px; }
+  .lp-hero-sub { font-size: 14.5px; }
   .lp-hero-tag { display: none; }
 }
 
@@ -127,7 +132,8 @@ _CSS = """
 .lp-step-n {
   flex: none; width: 28px; height: 28px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--lp-accent); color: var(--lp-on-accent);
+  background: var(--lp-accent-soft); color: var(--lp-accent-text);
+  box-shadow: inset 0 0 0 1px var(--lp-accent-line);
   font-weight: 700; font-size: 14px; line-height: 1; font-variant-numeric: tabular-nums;
 }
 .lp-step-t {
@@ -150,17 +156,18 @@ _CSS = """
 [data-testid="stSidebar"] hr { margin: 20px 0 !important; border-color: var(--lp-line) !important; }
 .lp-side-label {
   display: flex; align-items: center; gap: 8px;
-  margin: 24px 0 8px; font-size: 11.5px; font-weight: 700; line-height: 1;
+  margin: 24px 0 8px; font-size: 13px; font-weight: 700; line-height: 1;
   letter-spacing: 0.06em; color: var(--lp-muted);
 }
 .lp-side-label::after { content: ""; flex: 1; height: 1px; background: var(--lp-line); }
 
-/* ── 조용한 안내 (왼쪽 포인트 띠) ── */
+/* ── 조용한 안내 (뉴트럴 면 + 왼쪽 회색 띠) ──
+   보라는 주요 버튼·로고·현재 단계에만 — 안내가 경고(st.warning)보다 눈에 띄지 않게 */
 .lp-note {
-  font-size: 13px; line-height: 1.65; color: var(--lp-text-2);
-  background: var(--lp-surface); border: 1px solid var(--lp-line);
-  box-shadow: inset 3px 0 0 var(--lp-accent);
-  border-radius: 10px; padding: 12px 14px 12px 16px; margin: 4px 0 12px;
+  font-size: 14px; line-height: 1.65; color: var(--lp-text-2);
+  background: var(--lp-subtle); border: 1px solid var(--lp-line);
+  box-shadow: inset 3px 0 0 var(--lp-line-strong);
+  border-radius: 12px; padding: 12px 16px 12px 18px; margin: 4px 0 12px;
 }
 .lp-note b { color: var(--lp-text); font-weight: 650; }
 .lp-note p { margin: 0; }
@@ -168,13 +175,13 @@ _CSS = """
 
 /* ── 판정 요약: 분포 막대 + 건수 칩 ── */
 .lp-summary {
-  border: 1px solid var(--lp-line); border-radius: 16px;
+  border: 1px solid var(--lp-line); border-radius: 12px;
   background: var(--lp-surface); box-shadow: var(--lp-shadow-sm);
   padding: 16px; margin: 8px 0 12px;
 }
 .lp-summary-head {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
-  margin-bottom: 12px; font-size: 13px; font-weight: 600; color: var(--lp-muted);
+  margin-bottom: 12px; font-size: 14px; font-weight: 600; color: var(--lp-muted);
 }
 .lp-summary-total b {
   font-size: 22px; font-weight: 700; color: var(--lp-text);
@@ -189,7 +196,7 @@ _CSS = """
 .lp-chip {
   display: inline-flex; align-items: center; gap: 8px; min-height: 32px;
   padding: 0 12px; border-radius: 999px; border: 1px solid transparent;
-  font-size: 13px; font-weight: 600; line-height: 1;
+  font-size: 14px; font-weight: 600; line-height: 1;
 }
 .lp-chip b { font-variant-numeric: tabular-nums; font-weight: 700; }
 .lp-chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dot, currentColor); }
@@ -222,18 +229,19 @@ _CSS = """
   box-shadow: inset 0 -2px 0 var(--v-ban-fill, var(--v-ban)); border-radius: 4px; padding: 1px 3px;
 }
 .lp-hl-chk, .lp-doc span[style*="fff3cd"], .lp-doc span[style*="255, 243, 205"] {
+  /* 기재 불가(실선 밑줄)와 색 말고도 구별되게 점선 밑줄 */
   background: var(--v-chk-bg) !important; color: var(--v-chk) !important;
-  border-bottom: 0 !important;
-  box-shadow: inset 0 -2px 0 var(--v-chk-fill, var(--v-chk)); border-radius: 4px; padding: 1px 3px;
+  border-bottom: 2px dashed var(--v-chk-fill, var(--v-chk)) !important;
+  box-shadow: none; border-radius: 4px 4px 0 0; padding: 1px 3px;
 }
 
 /* ── 세그먼트형 라디오 (모드·입력 방식) ── */
 [class*="st-key-lp_seg"] [data-testid="stElementContainer"],
 [class*="st-key-lp_seg"] [data-testid="stRadio"] { width: 100% !important; }
-[class*="st-key-lp_seg"] [data-testid="stWidgetLabel"] p { font-size: 13px; font-weight: 600; color: var(--lp-muted); }
+[class*="st-key-lp_seg"] [data-testid="stWidgetLabel"] p { font-size: 14px; font-weight: 600; color: var(--lp-muted); }
 [class*="st-key-lp_seg"] [role="radiogroup"] {
   display: flex; flex-wrap: wrap; gap: 4px;
-  padding: 4px; border-radius: 14px; background: var(--lp-sunken);
+  padding: 4px; border-radius: 10px; background: var(--lp-sunken);
   width: 100%; box-sizing: border-box;
 }
 /* 1.68+: 각 옵션이 래퍼 div로 한 번 더 감싸짐 → 래퍼를 flex 칸으로, label은 칸을 채움.
@@ -241,16 +249,17 @@ _CSS = """
 [class*="st-key-lp_seg"] [role="radiogroup"] > div { flex: 1 1 auto; display: flex; margin: 0 !important; }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"] {
   flex: 1 1 auto; margin: 0 !important; justify-content: center;
-  min-height: 40px; padding: 8px 16px; border-radius: 10px; cursor: pointer;
+  min-height: 44px; padding: 8px 16px; border-radius: 6px; cursor: pointer;
   transition: background-color .15s ease, box-shadow .15s ease;
 }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"] div:has([data-testid="stMarkdownContainer"]) { width: 100%; justify-content: center; }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"] p {
   font-weight: 500 !important; font-size: 14.5px; text-align: center; color: var(--lp-text-2);
 }
-[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:hover { background: rgba(127,137,150,0.10); }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"]:hover { background: rgba(120,118,113,0.12); }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:checked) {
-  background: var(--lp-seg-on); box-shadow: var(--lp-seg-on-shadow);
+  background: var(--lp-seg-on);
+  box-shadow: inset 0 0 0 1.5px var(--lp-accent-text), var(--lp-seg-on-shadow);
 }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:checked) p { font-weight: 700 !important; color: var(--lp-accent-text) !important; }
 [class*="st-key-lp_seg"] [data-testid="stRadioOption"]:has(input:focus-visible) {
@@ -282,39 +291,79 @@ _CSS = """
 }
 /* ════ 라디오 동그라미 블록 끝 ════ */
 
-/* ── 버튼: 주요 = 포인트 채움, 보조 = 고스트 ── */
+/* ── 버튼: 주요 = 포인트 채움, 보조 = 고스트 ── (모서리는 config.toml buttonRadius 8px 한 곳에서) */
 .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
-  min-height: 44px; padding: 0 16px; font-weight: 600; letter-spacing: -0.01em;
+  min-height: 44px; padding: 0 18px; font-weight: 600; letter-spacing: -0.01em;
   transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
 .stMain [data-testid="stBaseButton-secondary"] {
-  background: transparent; border: 1px solid var(--lp-line-strong); color: var(--lp-text);
+  background: transparent; border: 1px solid var(--lp-btn-border); color: var(--lp-text);
 }
 .stMain [data-testid="stBaseButton-secondary"]:hover:not(:disabled) {
-  background: var(--lp-sunken); border-color: var(--lp-line-strong); color: var(--lp-text);
+  background: var(--lp-sunken); border-color: var(--lp-btn-border); color: var(--lp-text);
 }
 [data-testid="stBaseButton-primary"] {
   min-height: 48px; font-size: 15.5px; font-weight: 700;
   background: var(--lp-accent); border-color: var(--lp-accent); color: var(--lp-on-accent);
-  box-shadow: 0 1px 2px rgba(59,91,219,0.25);
+  box-shadow: 0 1px 2px rgba(15,15,15,0.10);
 }
 [data-testid="stBaseButton-primary"]:hover:not(:disabled) {
   background: var(--lp-accent-hover); border-color: var(--lp-accent-hover); color: var(--lp-on-accent);
 }
-/* 키보드 포커스: 옅은 링 대신 또렷한 2px 외곽선 (밝음 5.67:1 · 어두움 8.26:1) */
+/* 키보드 포커스: 옅은 링 대신 또렷한 2px 외곽선 (밝음 6.57:1 · 어두움 8.34:1) */
 .stButton > button:focus-visible, .stDownloadButton > button:focus-visible,
 .stFormSubmitButton > button:focus-visible {
   outline: 2px solid var(--lp-accent-text) !important; outline-offset: 2px !important;
   box-shadow: none !important;
 }
+/* 그 밖의 키보드로 닿는 요소도 같은 2px 외곽선 */
+.stApp a:focus-visible, .stApp summary:focus-visible,
+.stApp [role="checkbox"]:focus-visible, .stApp [role="switch"]:focus-visible,
+.stApp label:has(> input[type="checkbox"]:focus-visible),
+[data-testid="stFileUploader"] button:focus-visible,
+[data-testid="stButtonGroup"] button:focus-visible {
+  outline: 2px solid var(--lp-accent-text) !important; outline-offset: 2px !important;
+}
 @media (max-width: 640px) {
   .stMain .stButton > button[data-testid="stBaseButton-primary"] { width: 100%; }
+}
+
+/* ── 손가락 탭 영역 최소 44px ── */
+[data-testid="stCheckbox"] label, [data-testid="stToggle"] label,
+.stCheckbox label, .stToggle label,
+[data-testid="stRadioOption"],
+[data-testid="stButtonGroup"] button,
+[data-testid="stFileUploader"] button,
+[data-testid="stFileUploaderDeleteBtn"] button,
+[data-testid="stNumberInputStepDown"], [data-testid="stNumberInputStepUp"],
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stMainMenu"] button, [data-testid="stMainMenuButton"] {
+  min-height: 44px;
+}
+[data-testid="stCheckbox"] label, [data-testid="stToggle"] label,
+.stCheckbox label, .stToggle label { align-items: center; }
+[data-testid="stFileUploaderDeleteBtn"] button,
+[data-testid="stNumberInputStepDown"], [data-testid="stNumberInputStepUp"],
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stMainMenu"] button, [data-testid="stMainMenuButton"] {
+  min-width: 44px;
 }
 
 /* ── 입력창: 넉넉한 높이 · 둥근 모서리 · 포인트 포커스 링 ── */
 [data-testid="stTextInputRootElement"], [data-testid="stNumberInputContainer"],
 [data-baseweb="select"] > div { min-height: 44px; }
-.stTextArea textarea { font-size: 15px; line-height: 1.7; padding: 12px 14px; }
+.stTextArea textarea { font-size: 16px; line-height: 1.7; padding: 12px 16px; }
+/* 16px 미만이면 iOS가 포커스 때 화면을 확대한다 */
+.stTextInput input, .stNumberInput input, [data-baseweb="select"] input { font-size: 16px; }
+/* 입력 바탕은 면 색(밝음 흰색 · 어두움 #202020) — 바깥 래퍼와 안쪽 input/textarea 모두 */
+[data-testid="stTextInputRootElement"], [data-testid="stTextAreaRootElement"],
+[data-testid="stNumberInputContainer"],
+[data-testid="stTextInputRootElement"] input, [data-testid="stTextAreaRootElement"] textarea,
+[data-testid="stNumberInputContainer"] input,
+[data-testid="stTextInputRootElement"] > div, [data-testid="stTextAreaRootElement"] > div {
+  background-color: var(--lp-surface) !important;
+}
+.stApp input::placeholder, .stApp textarea::placeholder { color: var(--lp-muted); opacity: 1; }
 .stMain .stTextArea textarea { min-height: 120px; }
 /* 테두리 비텍스트 대비 ≥3:1 — 원래 테두리는 투명으로 두고 안쪽 1px 선 하나만 보이게(이중선 방지).
    포커스 규칙이 아래에 있어 border-color·box-shadow를 포인트 색으로 덮어쓴다. */
@@ -328,13 +377,14 @@ _CSS = """
 [data-testid="stTextAreaRootElement"]:focus-within,
 [data-testid="stNumberInputContainer"]:focus-within,
 [data-baseweb="select"] > div:focus-within {
-  border-color: var(--lp-accent) !important; box-shadow: var(--lp-ring);
+  border-color: var(--lp-accent-text) !important;
+  box-shadow: 0 0 0 1px var(--lp-accent-text), var(--lp-ring);
 }
 [data-testid="stWidgetLabel"] p { font-weight: 600; }
 
 /* ── 파일 올리기 영역 ── */
 [data-testid="stFileUploaderDropzone"] {
-  border: 1.5px dashed var(--lp-line-strong); border-radius: 12px;
+  border: 1.5px dashed var(--lp-btn-border); border-radius: 12px;
   background: var(--lp-subtle); padding: 20px;
 }
 [data-testid="stFileUploaderDropzone"]:hover { border-color: var(--lp-accent); }
@@ -351,7 +401,7 @@ _CSS = """
   background: var(--lp-surface); border: 1px solid var(--lp-line);
   border-radius: 12px; padding: 14px 16px;
 }
-[data-testid="stMetricLabel"] p { font-size: 13px; color: var(--lp-muted); font-weight: 600; }
+[data-testid="stMetricLabel"] p { font-size: 14px; color: var(--lp-muted); font-weight: 600; }
 [data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 24px; letter-spacing: -0.02em; }
 
 /* ── 펼침 패널 · 표 ── */
@@ -363,6 +413,12 @@ _CSS = """
 .stMain [data-testid="stMarkdownContainer"] th { background: var(--lp-subtle); font-weight: 650; }
 .stMain [data-testid="stMarkdownContainer"] th,
 .stMain [data-testid="stMarkdownContainer"] td { border-color: var(--lp-line) !important; padding: 8px 12px; vertical-align: top; }
+/* 좁은 화면: 표만 가로로 밀어 보기(본문 전체가 가로 스크롤되지 않게) */
+@media (max-width: 640px) {
+  .stMain [data-testid="stMarkdownContainer"] table {
+    display: block; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch;
+  }
+}
 
 /* 긴 텍스트가 가로 스크롤을 만들지 않도록 */
 .stMain [data-testid="stMarkdownContainer"] { overflow-wrap: anywhere; }
@@ -399,29 +455,31 @@ _MARK_SVG = (
 # 어두운 테마 토큰 — 한 곳에서만 정의한다. build_css가 테마 판정에 따라
 # :root에 직접 넣거나(사용자가 Streamlit 메뉴에서 Dark 선택) prefers-color-scheme
 # 미디어 쿼리로 감싼다(테마 정보를 모를 때). 대비는 WCAG 계산값 기준:
-# 흰 글자 on --lp-accent 4.98:1 / on --lp-accent-hover 5.67:1,
-# --lp-accent-text on 배경 8.26:1, --lp-ctl-border on 배경 3.99:1(가라앉은 면 3.41:1).
+# 흰 글자 on --lp-accent 5.62:1 / on --lp-accent-hover 4.63:1(hover는 더 밝게),
+# --lp-accent-text on 배경 8.34:1, --lp-ctl-border on 배경 4.59:1(입력 면 4.25 · 가라앉은 면 4.0),
+# --lp-btn-border on 배경 3.21:1, 본문 14.5:1 · 흐린 글자 7.04:1.
 _DARK_TOKENS = """
-  --lp-bg: #0F1115;
-  --lp-surface: #161A20;
-  --lp-subtle: #161A20;
-  --lp-sunken: #1D2129;
-  --lp-text: #E8EAED;
-  --lp-text-2: #C4C9D1;
-  --lp-muted: #9AA3AF;
-  --lp-line: #262B33;
-  --lp-line-strong: #353B45;
+  --lp-bg: #191919;
+  --lp-surface: #202020;
+  --lp-subtle: #202020;
+  --lp-sunken: #252525;
+  --lp-text: #E9E9E7;
+  --lp-text-2: #CFCFCB;
+  --lp-muted: #A5A49F;
+  --lp-line: #2F2F2F;
+  --lp-line-strong: #3F3F3F;
 
-  --lp-accent: #4263EB;
-  --lp-accent-hover: #3B5BDB;
-  --lp-accent-text: #91A7FF;
-  --lp-accent-soft: rgba(76,110,245,0.16);
-  --lp-accent-line: rgba(145,167,255,0.28);
-  --lp-ring: 0 0 0 3px rgba(145,167,255,0.28);
+  --lp-accent: #6152DB;
+  --lp-accent-hover: #7262E0;
+  --lp-accent-text: #B4A9F7;
+  --lp-accent-soft: rgba(97,82,219,0.18);
+  --lp-accent-line: rgba(180,169,247,0.30);
+  --lp-ring: 0 0 0 3px rgba(180,169,247,0.30);
 
-  --lp-ctl-border: #6B7480;
-  --lp-seg-on: #2A303A;
-  --lp-seg-on-shadow: none;
+  --lp-ctl-border: #85827C;
+  --lp-btn-border: #6B6964;
+  --lp-seg-on: #383838;
+  --lp-seg-on-shadow: inset 0 0 0 1px #4A4A4A, 0 1px 2px rgba(0,0,0,.4);
 
   --lp-shadow-sm: 0 1px 2px rgba(0,0,0,0.35);
   --lp-shadow: 0 1px 2px rgba(0,0,0,0.35);
@@ -430,7 +488,7 @@ _DARK_TOKENS = """
   --v-fix: #FDBA74; --v-fix-bg: rgba(239,104,32,0.14); --v-fix-line: rgba(239,104,32,0.32); --v-fix-fill: #F38744;
   --v-chk: #FEC84B; --v-chk-bg: rgba(247,144,9,0.13);  --v-chk-line: rgba(247,144,9,0.30);  --v-chk-fill: #FDB022;
   --v-jdg: #FDE272; --v-jdg-bg: rgba(234,170,8,0.12);  --v-jdg-line: rgba(234,170,8,0.30);  --v-jdg-fill: #FAC515;
-  --v-adv: #CBD2DC; --v-adv-bg: rgba(152,162,179,0.14); --v-adv-line: rgba(152,162,179,0.28); --v-adv-fill: #7D8899;
+  --v-adv: #CFCFCB; --v-adv-bg: rgba(164,160,151,0.14); --v-adv-line: rgba(164,160,151,0.28); --v-adv-fill: #787671;
   --v-ok:  #75E0A7; --v-ok-bg:  rgba(23,178,106,0.14); --v-ok-line:  rgba(23,178,106,0.30); --v-ok-fill:  #47CD89;
 """
 
@@ -546,7 +604,7 @@ VERDICT_CELL_STYLE = {
     "수정 필요": "color: #B93815; background-color: #FEF6EE; font-weight: 700;",
     "교사 판단 필요": "color: #854A0E; background-color: #FEFBE8; font-weight: 700;",
     "확인 필요": "color: #93370D; background-color: #FFFAEB; font-weight: 700;",
-    "권고": "color: #475467; background-color: #F2F4F7;",
+    "권고": "color: #5D5B54; background-color: #F1F0EE;",
     "통과": "color: #067647; background-color: #ECFDF3; font-weight: 700;",
 }
 
@@ -557,7 +615,7 @@ VERDICT_CELL_STYLE_DARK = {
     "수정 필요": "color: #FDBA74; background-color: rgba(239,104,32,0.16); font-weight: 700;",
     "교사 판단 필요": "color: #FDE272; background-color: rgba(234,170,8,0.14); font-weight: 700;",
     "확인 필요": "color: #FEC84B; background-color: rgba(247,144,9,0.15); font-weight: 700;",
-    "권고": "color: #CBD2DC; background-color: rgba(152,162,179,0.14);",
+    "권고": "color: #CFCFCB; background-color: rgba(164,160,151,0.14);",
     "통과": "color: #75E0A7; background-color: rgba(23,178,106,0.16); font-weight: 700;",
 }
 

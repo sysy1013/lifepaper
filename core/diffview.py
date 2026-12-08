@@ -21,7 +21,11 @@ DEL_CLASS = "lp-diff-del"
 INS_CLASS = "lp-diff-ins"
 WRAP_CLASS = "lp-diff"
 DEL_STYLE = "background:#FEE4E2;color:#912018;text-decoration:line-through;"
-INS_STYLE = "background:#DCFAE6;color:#085D3A;text-decoration:none;"
+# 추가는 색만이 아니라 밑줄로도 구별(색각 이상·흑백 인쇄 대비) — 삭제는 취소선
+INS_STYLE = (
+    "background:#DCFAE6;color:#085D3A;text-decoration:underline;"
+    "text-decoration-thickness:2px;text-underline-offset:3px;"
+)
 WRAP_STYLE = "white-space:pre-wrap;word-break:break-word;line-height:1.7;"
 
 # 문장 조각: 끝 부호(.!?…)와 뒤 공백까지 한 조각으로 — 이어 붙이면 원문 그대로

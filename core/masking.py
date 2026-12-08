@@ -809,6 +809,26 @@ def extend_mask_map(
     return extended, detected
 
 
+SCHOOL_PLACEHOLDER = "《학교》"
+
+
+def mask_school_names(text: str, placeholder: str = SCHOOL_PLACEHOLDER) -> str:
+    """학교명(scan_identifying_risks가 '학교명 의심'으로 잡는 표현)을 placeholder로 바꾼다.
+
+    복원 맵이 없는 일방향 가림 — 앞 장 꼬리 문맥처럼 응답에 되돌릴 필요가 없는 곳에만 쓴다.
+    """
+    text = text or ""
+    if not text:
+        return text
+    # core.privacy가 이 모듈을 import하므로 순환을 피해 함수 안에서 가져온다.
+    from core.privacy import KIND_SCHOOL, scan_identifying_risks
+
+    spans = [(r["start"], r["end"]) for r in scan_identifying_risks(text) if r["kind"] == KIND_SCHOOL]
+    for s, e in sorted(spans, reverse=True):
+        text = text[:s] + placeholder + text[e:]
+    return text
+
+
 def merge_mask_maps(
     primary: list[tuple[str, str]], extra: list[tuple[str, str]]
 ) -> list[tuple[str, str]]:

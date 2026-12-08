@@ -1026,10 +1026,10 @@ def render_export_notice(area: str = "main") -> None:
     if area in _EXPORT_NOTICE_SHOWN:
         return
     _EXPORT_NOTICE_SHOWN.add(area)
-    st.caption(EXPORT_PRIVACY_NOTE)
+    st.warning(EXPORT_PRIVACY_NOTE)
 
 
-FINAL_CHECK_TITLE = "✅ NEIS 입력 전 마지막 확인 (기재요령 p.19)"
+FINAL_CHECK_TITLE = "⚠️ NEIS 입력 전 마지막 확인 (기재요령 p.19)"
 
 
 def render_final_checklist(key: str) -> None:
@@ -1315,7 +1315,10 @@ def _context_tail(prev: str, mmap: list[tuple[str, str]]) -> str:
     prev = (prev or "").strip()
     if not prev:
         return ""
-    masked = apply_mask(prev, mmap)
+    # 학교명도 자동 가림 맵에는 없으니 꼬리에서는 따로 가린다(되돌릴 필요 없음).
+    from core.masking import mask_school_names
+
+    masked = mask_school_names(apply_mask(prev, mmap))
     tail = masked[-TX_CONTEXT_TAIL_CHARS:]
     if len(masked) > TX_CONTEXT_TAIL_CHARS:
         close, open_ = tail.find("》"), tail.find("《")
@@ -1332,11 +1335,23 @@ def _context_tail(prev: str, mmap: list[tuple[str, str]]) -> str:
 
 
 def _split_mark(chunk: str) -> tuple[bool, str]:
-    """(이어짐 표시가 있었는지, 표시를 뗀 글). 표시는 첫머리에 있을 때만 본다."""
+    """(이어짐 표시가 첫머리에 있었는지, 표시를 모두 뗀 글).
+
+    모델이 표시를 글 중간에 넣기도 하므로 중간 표시도 지운다(앞뒤 공백은 한 칸으로).
+    """
     c = (chunk or "").strip()
-    if c.startswith(CONTINUE_MARK):
-        return True, c[len(CONTINUE_MARK):].strip()
-    return False, c
+    lead = c.startswith(CONTINUE_MARK)
+    if lead:
+        c = c[len(CONTINUE_MARK):].strip()
+    if CONTINUE_MARK in c:
+
+        def _drop(m):
+            s, e = m.start(), m.end()
+            edge = s == 0 or e == len(c) or c[s - 1] == "\n" or c[e] == "\n"
+            return "" if edge else " "
+
+        c = re.sub(rf"(?:[ \t]*{re.escape(CONTINUE_MARK)})+[ \t]*", _drop, c).strip()
+    return lead, c
 
 
 def _cache_put(cache: dict, digest: str, text: str) -> None:
@@ -1348,9 +1363,10 @@ def _cache_put(cache: dict, digest: str, text: str) -> None:
 def _join_transcripts(chunks, stats: dict | None = None) -> str:
     """그림별 읽은 글을 넣은 순서대로 잇는다.
 
-    - 첫 줄이 과목 머리글('과목명: …')이면 새 과목 블록: 빈 줄 하나 뒤에 붙인다.
+    - 먼저 앞 글 마지막 줄과 같은 첫 줄(겹쳐 찍힌 줄)을 뺀다(머리글 줄이어도 한 번만 남김).
+    - 남은 첫 줄이 과목 머리글('과목명: …')이면 새 과목 블록: 빈 줄 하나 뒤에 붙인다.
     - 아니면(이어짐 표시가 있든 없든) 쪽을 넘어간 앞 과목의 이어지는 글: 표시를 떼고
-      앞 글 끝에 공백 한 칸으로 붙인다. 앞 글 마지막 줄과 같은 첫 줄(겹쳐 찍힌 줄)은 한 번만 남긴다.
+      앞 글 끝에 공백 한 칸으로 붙인다.
     stats가 주어지면 stats["joined"]에 이어 붙인 곳 수를 넣는다.
     """
     out = ""
@@ -1363,16 +1379,15 @@ def _join_transcripts(chunks, stats: dict | None = None) -> str:
             out = c
             continue
         lines = c.splitlines()
-        if subject_headers(lines[0]):
-            out += "\n\n" + c
-            continue
+        # 겹쳐 찍힌 줄(앞 글 마지막 줄과 같은 첫 줄)을 머리글 판단보다 먼저 뺀다.
+        # 같은 과목 머리글 줄이 겹쳐 찍혀도 과목 블록이 두 번 생기지 않게.
         last = out.rstrip().splitlines()[-1].strip()
         if lines[0].strip() == last:
             lines = lines[1:]
         rest = "\n".join(lines).strip()
         if not rest:
             continue
-        if subject_headers(rest.splitlines()[0]):  # 겹친 줄을 뺐더니 새 과목으로 시작
+        if subject_headers(rest.splitlines()[0]):  # 새 과목 머리글로 시작
             out += "\n\n" + rest
             continue
         out = out.rstrip() + " " + rest
@@ -3508,7 +3523,9 @@ transcribe_images_with_gemini = _wrap(transcribe_images_with_gemini)
 verify_transcription_with_gemini = _wrap(verify_transcription_with_gemini)
 
 # ── 사이드바 안내 문구 ──
-PRIVACY_LINE = "🔒 전송 전 이름·학번 등을 자동으로 가립니다 · 자세히"
+PRIVACY_LINE = "🔒 외부 서버(Google Gemini)로 보내기 전 이름·학번 등을 자동으로 가립니다 · 자세히"
+# 펼치지 않아도 항상 보이는 외부 전송 경고(사이드바 개인정보 보호 그룹 맨 위)
+PRIVACY_SEND_WARNING = "⚠️ 입력한 생기부·자기평가서 텍스트는 Google Gemini API(외부 서버)로 전송됩니다."
 
 
 def _paid_key_flag() -> bool:
@@ -3961,7 +3978,8 @@ with st.sidebar:
         st.error(f"⚠️ {AI_OFF_MESSAGE}")
 
     render_side_label("개인정보 보호")
-    # 항상 보이는 한 줄 + 펼치면 자세한 안내(외부 전송·키 유형·공용 PC).
+    # 외부 전송 경고는 항상 보이게 + 펼치면 자세한 안내(외부 전송·키 유형·공용 PC).
+    st.warning(PRIVACY_SEND_WARNING)
     with st.expander(PRIVACY_LINE, expanded=False):
         render_note(
             [
@@ -4002,7 +4020,7 @@ with st.sidebar:
         "전송 직전 《비공개n》으로 바꾸고, 결과에서 원래 표현으로 되돌립니다.",
     )
     if not auto_mask:
-        st.caption("⚠️ 자동 마스킹 꺼짐 — AI로 보낼 때마다 확인 체크를 받습니다.")
+        st.warning("⚠️ 자동 마스킹 꺼짐 — AI로 보낼 때마다 확인 체크를 받습니다.")
     # 올린 명렬표·파일명에서 뽑은 학생 이름은 자동 탐지 여부와 상관없이 항상 가린다.
     _roster_names = [
         w for w in (st.session_state.get("_roster_mask_names") or []) if isinstance(w, str)
@@ -5427,7 +5445,7 @@ def render_activity_draft(sec_key: str) -> None:
     render_step(2, f"생성된 {sec.name} 초안")
     _signal_box = st.container()  # 점검을 계산한 뒤 결과 맨 위에 채운다
     render_guide_applied()
-    st.info("🧑‍🏫 " + (meta.get("notice") or ACTIVITY_AI_NOTICE))
+    st.warning("🧑‍🏫 " + (meta.get("notice") or ACTIVITY_AI_NOTICE))
     if meta.get("repaired"):
         st.caption(
             "🔧 1차 초안에서 기재 금지·분량·종결어미 문제가 발견되어 AI가 1회 자동 수정했습니다."
@@ -6861,7 +6879,7 @@ if mode == MODE_REVIEW:
 
             def _highlight_over(col: pd.Series) -> list[str]:
                 return [
-                    "background-color: #ffcccc"
+                    "background-color: #FEE4E2; color: #912018; font-weight: 700;"
                     if isinstance(v, str) and "초과" in v
                     else ""
                     for v in col
