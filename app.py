@@ -264,6 +264,9 @@ from core.ocr import (
     count_uncertain,
     mime_for_name,
     prepare_image,
+    repeated_sentences,
+    transcript_char_cap,
+    transcript_too_long,
     validate_uploads,
 )
 from core.privacy import (
@@ -1214,7 +1217,30 @@ _PII_SEEN_KINDS = frozenset({KIND_STUDENT_NO, KIND_RRN, KIND_PHONE, KIND_EMAIL, 
 _IMAGE_STATE_NAMES = (
     "pasted_imgs", "image_files", "image_transcript", "image_previews", "image_verify",
     "auto_tx_sig", "auto_tx_last", "pii_seen", "image_camera", "image_camera_on", "paste_input",
-    "force_sig", "pii_recheck", "pii_recheck_sig", "tx_joined",
+    "force_sig", "pii_recheck", "pii_recheck_sig", "tx_joined", "tx_char_cap", "tx_added",
+)
+
+# 글 복사가 되면 그게 제일 정확하다(그림 읽기는 틀리거나 없는 글이 섞일 수 있음). 입력 영역 맨 위.
+COPY_FIRST_HINT = (
+    "✍️ 글을 복사할 수 있다면 그게 제일 정확해요 — NEIS에서 글 드래그 → Ctrl+C → "
+    "아래 입력칸에 Ctrl+V. 복사가 안 될 때만 캡처를 쓰세요."
+)
+# 그림 읽기 → 확인 → 검토 입력칸에 쌓기(여러 장을 한 장씩 읽어 붙일 때).
+ADD_TO_INPUT_LABEL = "✅ 확인했어요, 입력칸에 추가"
+NEXT_PAGE_LABEL = "🧹 비우고 다음 장"
+ADDED_NOTE = "📥 그림 {n}장 추가됨 · 이어진 곳이 맞는지 눈으로 확인하세요"
+ADDED_ALREADY_NOTE = "이 글은 이미 입력칸에 넣었어요. 다음 장은 '비우고 다음 장'을 누르세요."
+ADD_TRUNCATED_NOTE = "⚠️ 입력칸이 가득 차서({max:,}자) 뒷부분은 넣지 못했어요."
+INPUT_BOX_LABEL = "생기부 내용을 붙여넣으세요."
+INPUT_BOX_PLACEHOLDER = "예) 의사인 아버지의 영향을 받아 TOEIC 900점을 취득하였으며 …"
+IMAGE_INPUT_BOX_NOTE = (
+    "🔎 검토는 아래 입력칸의 글로 합니다. 새로 읽은 글은 "
+    f"「{ADD_TO_INPUT_LABEL}」을 눌러야 입력칸에 들어가요."
+)
+# 환각(그림에 없는 글) 의심 경고 — 막지 않고 알리기만 한다.
+TX_TOO_LONG_WARNING = "⚠️ 읽은 글이 그림보다 훨씬 길어요. 그림에 없는 내용이 섞였는지 확인하세요."
+TX_REPEAT_WARNING = (
+    "⚠️ 같은 문장이 되풀이돼요({n}곳). 그림에 없는 내용이 섞였는지 그림과 비교해 확인하세요."
 )
 
 
@@ -1514,6 +1540,11 @@ def _run_transcribe(prefix: str, api_key: str, sources, what: str, *, force: boo
         ss[k("auto_tx_last")] = transcript
         ss[k("image_previews")] = previews
         ss.pop(k("image_verify"), None)
+        ss.pop(k("tx_added"), None)
+        try:
+            ss[k("tx_char_cap")] = transcript_char_cap(parts)
+        except Exception:
+            ss.pop(k("tx_char_cap"), None)
         # 이력에는 본문 없이 요약 라벨만 남긴다(이름 등이 이력에 남지 않게).
         n_subj, n_chars, _ = transcript_summary(transcript)
         record_history(f"그림에서 읽음({what})", f"그림에서 읽음 · 과목 {n_subj} · {n_chars}자")
@@ -1541,6 +1572,61 @@ def transcript_summary(text: str) -> tuple[int, int, int]:
     return len(subject_headers(text)), len(text.strip()), count_uncertain(text)
 
 
+TX_ADDED_NOTE_KEY = "_tx_added_note"
+
+
+def _append_transcript(cur: str, tx: str, stats: dict | None = None) -> str:
+    """입력칸 글(cur) 뒤에 읽은 글(tx)을 붙인다.
+
+    - 입력칸이 비었으면 tx 그대로.
+    - 입력칸에 과목 머리글('과목명: …')이 있으면 그림 여러 장 잇기와 같은 규칙(_join_transcripts):
+      tx가 과목명으로 시작하면 빈 줄 뒤 새 블록, 아니면 쪽을 넘어간 앞 과목에 이어 붙인다
+      (겹쳐 찍힌 줄은 한 번만).
+    - 과목 머리글이 없는 글이면 빈 줄 하나 뒤에 붙인다.
+    """
+    cur = (cur or "").rstrip()
+    _, tx = _split_mark(tx)
+    if stats is not None:
+        stats["joined"] = 0
+    if not tx:
+        return cur
+    if not cur.strip():
+        return tx
+    if subject_headers(cur):
+        return _join_transcripts([cur, tx], stats)
+    return f"{cur}\n\n{tx}"
+
+
+def _add_transcript_to_input(prefix: str, target: str) -> None:
+    """on_click: 읽은 글을 검토 입력칸(target)에 이어 붙인다. 같은 글은 한 번만 넣는다."""
+    ss = st.session_state
+    k = lambda name: f"{prefix}{name}"  # noqa: E731
+    tx = normalize_input(str(ss.get(k("image_transcript")) or "")).strip()
+    if not tx:
+        return
+    digest = hashlib.sha256(tx.encode("utf-8")).hexdigest()
+    if ss.get(k("tx_added")) == digest:
+        return
+    stats: dict = {}
+    joined = _append_transcript(str(ss.get(target) or ""), tx, stats)
+    truncated = len(joined) > MAX_TEXT_CHARS
+    ss[target] = joined[:MAX_TEXT_CHARS]
+    ss[k("tx_added")] = digest
+    n_img = len(ss.get(k("image_previews")) or []) or 1
+    ss[TX_ADDED_NOTE_KEY] = {
+        "n": n_img, "joined": int(stats.get("joined", 0)), "truncated": truncated,
+    }
+
+
+def render_tx_warnings(text: str, cap) -> None:
+    """읽은 글 이상 신호(그림보다 너무 김·같은 문장 되풀이)를 경고로만 보여 준다(막지 않음)."""
+    if transcript_too_long(text, cap):
+        st.warning(TX_TOO_LONG_WARNING)
+    n_rep = repeated_sentences(text)
+    if n_rep:
+        st.warning(TX_REPEAT_WARNING.format(n=n_rep))
+
+
 def _render_thumbnails(sources) -> None:
     """넣은 그림 작은 미리보기 + 장수 안내."""
     st.success(f"✅ 그림 {len(sources)}장 들어갔습니다")
@@ -1564,8 +1650,12 @@ def render_image_input(
     prefix: str = "",
     what: str = "학생부",
     run_label: str = RUN_REVIEW_LABEL,
+    add_target: str = "",
 ) -> str:
     """1단계 먼저 확인(동의) → 2단계 그림 넣기(Ctrl+V·끌어다 놓기·카메라) → 자동 글자 읽기 → 읽은 글 편집.
+
+    add_target: 검토 입력칸 세션 key. 주면 '확인했어요, 입력칸에 추가'·'비우고 다음 장' 버튼을
+    보여 준다(읽은 글을 입력칸에 쌓고, 그림·읽은 글만 비운 뒤 다음 장을 읽는 흐름).
 
     읽은 글(교사가 고친 텍스트)을 돌려준다. prefix로 위젯·결과 세션 키를 구분해
     모드1(학생부, prefix "")과 모드2(자기평가서 "eval_", 수행평가 자료 "act_")가 같은
@@ -1717,6 +1807,7 @@ def render_image_input(
     n_joined = int(ss.get(k("tx_joined"), 0) or 0)
     if n_joined:
         st.caption(JOINED_NOTE.format(n=n_joined))
+    render_tx_warnings(str(ss.get(k("image_transcript")) or ""), ss.get(k("tx_char_cap")))
 
     with st.expander("📝 읽은 글 보기·고치기", expanded=bool(n_unsure)):
         summary = f"과목 {n_subj}개 · {n_chars:,}자" if n_subj else f"{n_chars:,}자"
@@ -1743,6 +1834,32 @@ def render_image_input(
         "ℹ️ 읽은 글은 원문의 오탈자·띄어쓰기를 고치지 않고 그대로 옮기도록 요청합니다. "
         f"아래 {run_label}은(는) 이 글을 그대로 씁니다(이름 등은 자동으로 가려서 보냄)."
     )
+    if add_target:
+        added = ss.get(k("tx_added")) == hashlib.sha256(
+            normalize_input(str(ss.get(k("image_transcript")) or "")).strip().encode("utf-8")
+        ).hexdigest()
+        c_add, c_next = st.columns([3, 2])
+        with c_add:
+            st.button(
+                ADD_TO_INPUT_LABEL,
+                key=f"btn_{prefix}tx_add",
+                type="primary",
+                width="stretch",
+                on_click=_add_transcript_to_input,
+                args=(prefix, add_target),
+                disabled=added or not transcript.strip(),
+            )
+        with c_next:
+            st.button(
+                NEXT_PAGE_LABEL,
+                key=f"btn_{prefix}tx_next",
+                width="stretch",
+                on_click=_clear_image_state,
+                args=(prefix,),
+                help="그림과 읽은 글만 비웁니다. 입력칸에 넣은 글은 그대로 남아요.",
+            )
+        if added:
+            st.caption(ADDED_ALREADY_NOTE)
 
     # 비교하기: 그림은 가릴 수 없어 그대로 가지만, 읽은 글은 가려서 보낸다.
     verify_map, _ = masked_ctx([transcript, major])
@@ -5753,6 +5870,30 @@ REVIEW_EXAMPLE_TEXT = (
 )
 
 
+def render_review_input_box() -> str:
+    """모드1 검토 입력칸(붙여넣기·그림에서 읽은 글을 쌓는 곳). 두 입력 방식이 같은 칸을 쓴다."""
+    return normalize_input(st.text_area(
+        INPUT_BOX_LABEL,
+        height=250,
+        placeholder=INPUT_BOX_PLACEHOLDER,
+        key="input_text",
+        max_chars=MAX_TEXT_CHARS,
+    ))
+
+
+def render_added_note() -> None:
+    """'입력칸에 추가' 직후 안내: 몇 장 넣었는지 + 이어진 곳 눈으로 확인."""
+    note = st.session_state.get(TX_ADDED_NOTE_KEY)
+    if not isinstance(note, dict):
+        return
+    if not (st.session_state.get("input_text") or "").strip():
+        st.session_state.pop(TX_ADDED_NOTE_KEY, None)
+        return
+    st.success(ADDED_NOTE.format(n=int(note.get("n", 1) or 1)))
+    if note.get("truncated"):
+        st.warning(ADD_TRUNCATED_NOTE.format(max=MAX_TEXT_CHARS))
+
+
 def _fill_review_example() -> None:
     """on_click(위젯 생성 전 실행): 입력 방식을 붙여넣기로 바꾸고 예시 문장을 넣는다."""
     st.session_state["review_input_method"] = PASTE_INPUT_METHOD
@@ -6538,6 +6679,7 @@ if mode == MODE_REVIEW:
         render_major_input()
 
         with st.container(key="lp_cards_input"):
+            st.info(COPY_FIRST_HINT)
             input_method = st.radio(
                 "입력 방식",
                 [FILE_INPUT_METHOD, PASTE_INPUT_METHOD, IMAGE_INPUT_METHOD],
@@ -6669,15 +6811,17 @@ if mode == MODE_REVIEW:
             elif len(review_files) > 1:
                 st.info(f"📚 파일 **{len(review_files)}개** 업로드됨 — 반 전체 일괄 검토 모드")
         elif input_method == IMAGE_INPUT_METHOD:
-            input_text = render_image_input(api_key)
+            tx_text = render_image_input(api_key, add_target="input_text")
+            st.markdown("##### 3단계: 검토할 글 (입력칸)")
+            if (st.session_state.get("input_text") or "").strip():
+                st.caption(IMAGE_INPUT_BOX_NOTE)
+            render_added_note()
+            box_text = render_review_input_box()
+            # 입력칸에 넣은 글이 있으면 그것으로 검토한다. 비어 있으면 예전처럼 읽은 글로 검토.
+            input_text = box_text if box_text.strip() else tx_text
         else:
-            input_text = normalize_input(st.text_area(
-                "생기부 내용을 붙여넣으세요.",
-                height=250,
-                placeholder="예) 의사인 아버지의 영향을 받아 TOEIC 900점을 취득하였으며 …",
-                key="input_text",
-                max_chars=MAX_TEXT_CHARS,
-            ))
+            render_added_note()
+            input_text = render_review_input_box()
 
         # 개인정보 마스킹 자동 제안 (단일 파일 미리보기 / 직접 붙여넣기)
         if input_text.strip():

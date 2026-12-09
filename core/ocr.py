@@ -144,3 +144,84 @@ def prepare_image(data: bytes, mime: str) -> tuple[bytes, str]:
 def count_uncertain(transcript: str) -> int:
     """전사본에 남은 판독 불확실 표시(⟦?⟧) 개수."""
     return (transcript or "").count(UNCERTAIN_MARK)
+
+
+# ── 읽은 글 이상 신호(환각 의심) — 경고만 하고 막지는 않는다 ──
+# 그림 1장에 들어갈 수 있는 글자 수의 넉넉한 상한(공백 제외). 보수적으로 잡아 정상 사용에서
+# 경고가 뜨지 않게 한다: 작은 조각 캡처에 긴 글이 나왔을 때(그림에 없는 글을 지어낸 경우)를 잡는다.
+TX_PX_PER_CHAR = 250  # 글자 1자에 필요한 최소 화소 면적(작은 글씨·줄 간격 포함, 넉넉하게)
+TX_CHARS_PER_IMAGE_MIN = 300  # 아주 작은 그림이라도 이만큼은 허용
+TX_CHARS_PER_IMAGE_MAX = 6000  # 빽빽한 한 쪽(A4·NEIS 화면)도 넘기 어려운 양
+# 되풀이 판단: 이 길이 이상 문장이 2번 이상, 또는 이 길이 이상 덩어리가 연달아 3번 이상
+TX_REPEAT_MIN_SENTENCE = 20
+TX_REPEAT_MIN_RUN = 20
+
+
+def _image_size(data: bytes) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+
+        _harden_pil(Image)
+        with Image.open(io.BytesIO(data), formats=ALLOWED_PIL_FORMATS) as img:
+            return img.size
+    except Exception:
+        return None
+
+
+def transcript_char_cap(parts) -> int | None:
+    """그림 묶음에서 나올 수 있는 읽은 글 글자 수(공백 제외)의 넉넉한 상한.
+
+    parts: (bytes, mime) 목록(전처리된 그림). 그림 1장 상한 =
+    min(TX_CHARS_PER_IMAGE_MAX, max(TX_CHARS_PER_IMAGE_MIN, 가로×세로 ÷ TX_PX_PER_CHAR)).
+    PDF처럼 쪽 수·크기를 모르는 것이 하나라도 있으면 None(검사하지 않음).
+    """
+    total = 0
+    items = list(parts or [])
+    if not items:
+        return None
+    for data, mime in items:
+        if not str(mime).startswith("image/"):
+            return None
+        size = _image_size(data)
+        if not size:
+            return None
+        w, h = size
+        total += min(TX_CHARS_PER_IMAGE_MAX, max(TX_CHARS_PER_IMAGE_MIN, (w * h) // TX_PX_PER_CHAR))
+    return total
+
+
+def transcript_too_long(text: str, cap: int | None) -> bool:
+    """읽은 글(공백·⟦?⟧ 제외 글자 수)이 상한보다 길면 True. cap이 없으면 False."""
+    if not cap:
+        return False
+    body = (text or "").replace(UNCERTAIN_MARK, "?")
+    n = sum(1 for ch in body if not ch.isspace())
+    return n > cap
+
+
+def repeated_sentences(text: str) -> int:
+    """같은 문장·같은 덩어리가 되풀이된 곳 수(모델이 같은 글을 반복해 지어낸 신호).
+
+    - 문장(마침표·물음표·느낌표·줄바꿈으로 나눔, 공백 정리, 과목명 머리 제외)이
+      TX_REPEAT_MIN_SENTENCE자 이상이고 2번 이상 나오면 1곳.
+    - 마침표 없이 같은 덩어리(TX_REPEAT_MIN_RUN자 이상)가 연달아 3번 이상 나오면 1곳.
+    """
+    import re
+
+    text = text or ""
+    if not text.strip():
+        return 0
+    seen: dict[str, int] = {}
+    for raw in re.split(r"(?<=[.!?。])\s+|\n+", text):
+        s = " ".join(raw.split())
+        # '과목명: ' 머리는 떼고 본다(머리만 같고 내용이 다른 경우는 반복이 아님)
+        s = re.sub(r"^(?:\(\d학기\))?[^:\s][^:]{0,24}:\s*", "", s)
+        if len(s) >= TX_REPEAT_MIN_SENTENCE:
+            seen[s] = seen.get(s, 0) + 1
+    hits = sum(1 for c in seen.values() if c >= 2)
+    flat = " ".join(text.split())[:20000]
+    for m in re.finditer(rf"(.{{{TX_REPEAT_MIN_RUN},200}}?)\1\1", flat, re.S):
+        if len(set(m.group(1).replace(" ", ""))) >= 5:  # '-----' 같은 줄긋기는 제외
+            hits += 1
+            break
+    return hits
