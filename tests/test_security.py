@@ -65,7 +65,7 @@ def test_redact_registered_and_extra_values():
 @pytest.mark.parametrize(
     "text",
     [
-        "Gemini가 빈 응답을 반환했습니다.",
+        "AI가 빈 응답을 보냈습니다.",
         "429 rate limit exceeded",
         "학생이 실험 결과를 분석함. 키워드 정리.",
         "AI 도구와 PPT를 활용함",

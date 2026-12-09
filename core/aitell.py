@@ -167,6 +167,11 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENT_SPLIT_RE.split(text or "") if s and s.strip()]
 
 
+# 같은 어미 반복 고칠 방법 — core.rules(문체 점검)와 AI 티 점검이 같은 기준을 쓴다.
+# '~보임'·'~드러남'·'~기름'으로 돌려 막으면 상투 어미(AI 티)가 되므로 권하지 않는다.
+ENDING_REPEAT_HINT = "일부 문장은 입력 자료의 동사(조사함·만듦·물음·고침 등)로 맺거나 두 문장을 하나로 합치기"
+
+
 # 묶어서 셀 상투적 복합 어미 (그 밖에는 마지막 한 글자: '정리함'·'답함' → '함')
 _COMPOUND_ENDINGS = ("드러남", "성장함", "돋보임", "보임", "기름", "키움", "보여줌", "눈에띔")
 
@@ -231,7 +236,7 @@ def _ending_findings(sents: list[str]) -> list[dict]:
             "repeated_ending",
             "같은 어미 반복",
             f"같은 어미 {cnt}회 반복: 「~{top}」 ({cnt}/{len(ends)}문장)",
-            "일부 문장은 입력 자료의 동사(조사함·만듦·물음·고침 등)로 맺거나 두 문장을 하나로 합치기",
+            ENDING_REPEAT_HINT,
             cnt,
             min(4 + 2 * (cnt - min_cnt), 14),
             [s[-20:] for s in sents if _ending(s) == top][:3],

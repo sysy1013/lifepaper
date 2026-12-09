@@ -145,7 +145,13 @@ _NAME_TITLE_PATTERN = re.compile(
 # 한국어 산문에서 이름은 대부분 조사와 붙어 쓰이므로 자동 탐지에서는 이 형태도 센다.
 _NAME_PARTICLE_PATTERN = re.compile(
     rf"(?<![가-힣])([{_SURNAMES}][가-힣]{{1,2}})"
-    r"(?=(?:은|는|이|가|을|를|의|와|과|도|만|께|에게|이나|나)(?![가-힣]))"
+    r"(?=(?:은|는|이|가|을|를|의|와|과|도|만|께서|께|에게서|에게는|에게도|에게|한테서|한테|이랑|랑|"
+    r"처럼|보다|이나|나)(?![가-힣]))"
+)
+# '홍길동이는·홍길동이가'처럼 이름 뒤에 '이'를 붙여 부르는 꼴(조사가 이어질 때만) — 이름(3자) 부분만.
+_NAME_I_SUFFIX_PATTERN = re.compile(
+    rf"(?<![가-힣])([{_SURNAMES}][가-힣]{{2}})이"
+    r"(?=(?:는|가|를|의|도|와|랑|만|에게|한테|처럼)(?![가-힣]))"
 )
 # 이름표 낱말: '이름'·'성명'·'학생명'·'제출자'·'작성자'(앞에 '학생'이 붙어도 됨). 낱말 앞은 한글이 아니고
 # 뒤에는 콜론 또는 공백이 있어야 한다('성명서를'·'이름이' 같은 낱말 속 일치 방지).
@@ -230,6 +236,50 @@ _AFTER_TITLE_STOPWORDS = frozenset(
         "차이점", "주인공", "구성원", "민주성", "성장기",
     }
 )
+
+
+# ── 성 없이 부르는 두 글자 이름('지우 학생은 … 지우는 …') ──
+# 'OO 학생' 앞 두 글자는 '모든·다른·해당·우리' 같은 일반어가 많아, 같은 글에서 그 두 글자가
+# 조사와 함께(지우는·지우가·지우의) 따로 한 번 더 나올 때만 이름으로 본다('학생'만 — 군·양은 제외).
+_GIVEN2_TITLE_PATTERN = re.compile(r"(?<![가-힣])([가-힣]{2})(?=\s*학생(?!회|들))")
+_GIVEN2_STOP = frozenset(
+    """
+    우리 저희 일부 다수 소수 전체 모두 각자 여러 해당 모든 다른 같은 많은 어떤 대부 상위 하위 남자 여자
+    일반 우수 모범 희망 참여 신청 담당 학급 동료 후배 선배 친구 또래 재학 졸업 전학 신입 외국 장애 특수
+    본교 타교 중등 초등 고교 대학 소속 대상 지도 관련 개별 각반 그런 이런 저런 새로 처음 혼자 함께 모둠
+    교과 과목 학년 반의 해의 기타 나머 대표 일반고 중학 고등 이과 문과 체육 미술 음악 과학 수학 영어
+    """.split()
+)
+# 두 글자 이름 끝으로 드문 관형형·조사·집단 낱말 끝 글자('다른·모든·좋은'은 가운데 판정으로 따로 거른다)
+_GIVEN2_BAD_END = frozenset("든른던한는된할떤런쁜픈적들의") | _GROUP_END
+_GIVEN2_PARTICLES = r"(?:이는|이가|이를|이의|이도|이랑|는|가|를|의|도|랑|에게|한테|와|과)"
+# 성과 이름 사이를 한 칸 띄운 꼴('홍 길동 학생', '이름: 김 민준') — 강한 문맥에서만.
+_SPACED_NAME_TITLE_PATTERN = re.compile(
+    rf"(?<![가-힣])([{_SURNAMES}]) ([가-힣]{{2}})"
+    r"(?=\s*(?:학생(?!회|들)|(?:군|양)(?:은|는|이|가|을|를|의|과|와|도|만|에게)?(?![가-힣])))"
+)
+_SPACED_NAME_LABEL_PATTERN = re.compile(
+    rf"{_LABEL_WORDS}\s*[:：]\s*([{_SURNAMES}]) ([가-힣]{{2}})(?![가-힣])"
+)
+# 별명: "별명은 '짱구'", "'꼬마박사'라는 별명" — 따옴표 안 2~12자.
+_Q_OPEN = "'\"" + chr(0x2018) + chr(0x201C) + "「『"
+_Q_CLOSE = "'\"" + chr(0x2019) + chr(0x201D) + "」』"
+_NICK_BODY = rf"[{_Q_OPEN}]\s*([^{_Q_OPEN}{_Q_CLOSE}\n]{{2,12}}?)\s*[{_Q_CLOSE}]"
+_NICKNAME_PATTERNS = (
+    re.compile(r"별명\s*(?:은|이|인|으로|이라는|도)?\s*" + _NICK_BODY),
+    re.compile(_NICK_BODY + r"\s*(?:\(이\)|이)?라(?:는|고\s*(?:불리는|불린|불렸|불림))\s*별명"),
+)
+
+
+def _given2_ok(w: str) -> bool:
+    """성 없는 두 글자 이름 후보(지우·하은)가 일반어·관형형이 아닌지."""
+    if len(w) != 2 or w in _GIVEN2_STOP or w in _TITLE_STOPWORDS or _looks_like_common_word(w):
+        return False
+    if w[1] in _GIVEN2_BAD_END:
+        return False
+    # '많은·좋은·어려운'류(가운데 판정을 두 글자에 맞춰 첫 글자로 본다)
+    mids = _AMBIG_END_MID.get(w[1])
+    return not (mids and w[0] in mids)
 
 
 def _ambiguous_adnominal(w: str) -> bool:
@@ -584,6 +634,22 @@ def _collect_context(norm: str, strong_ctx: set, title_ctx: set, open_title: set
         w = m.group(1)
         if w not in _AFTER_TITLE_STOPWORDS:
             open_title.add(w)
+    # '지우 학생은 … 지우는 …' — 성 없는 두 글자 이름(같은 글에 조사 붙은 꼴이 따로 있어야 함).
+    for m in _GIVEN2_TITLE_PATTERN.finditer(norm):
+        w = m.group(1)
+        if _given2_ok(w) and re.search(
+            rf"(?<![가-힣]){re.escape(w)}{_GIVEN2_PARTICLES}(?![가-힣])", norm
+        ):
+            strong_ctx.add(w)
+    # '홍 길동 학생', '이름: 김 민준' — 성과 이름 사이 한 칸. 띄운 꼴(+ 글에 붙여 쓴 꼴이 있으면 그것도).
+    for pattern in (_SPACED_NAME_TITLE_PATTERN, _SPACED_NAME_LABEL_PATTERN):
+        for m in pattern.finditer(norm):
+            sur, given = m.group(1), m.group(2)
+            if not _given2_ok(given):
+                continue
+            strong_ctx.add(f"{sur} {given}")
+            if re.search(rf"(?<![가-힣]){sur}{given}", norm):
+                strong_ctx.add(sur + given)
 
 
 def _score_context(strong_ctx: set, title_ctx: set, open_title: set, particle_seen: set) -> dict[str, int]:
@@ -628,6 +694,8 @@ def find_context_names(texts: list[str]) -> list[str]:
         for m in _NAME_PARTICLE_PATTERN.finditer(norm):
             if len(m.group(1)) == 3:
                 particle_seen.add(m.group(1))
+        for m in _NAME_I_SUFFIX_PATTERN.finditer(norm):
+            particle_seen.add(m.group(1))
         _collect_context(norm, strong_ctx, title_ctx, open_title)
     scored = _score_context(strong_ctx, title_ctx, open_title, particle_seen)
     return sorted(scored, key=lambda w: (-len(w), w))
@@ -672,6 +740,10 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
             if len(w) == 3:
                 counts[w] += 1
                 particle_seen.add(w)
+        # '홍길동이는·홍길동이가'(이름+이+조사)도 같은 이름의 출현으로 센다
+        for m in _NAME_I_SUFFIX_PATTERN.finditer(norm):
+            counts[m.group(1)] += 1
+            particle_seen.add(m.group(1))
         per_text_counts.append(counts)
         _collect_context(norm, strong_ctx, title_ctx, open_title)
         for pattern in (
@@ -683,6 +755,13 @@ def detect_pii(texts: list[str], existing: list[str] | None = None) -> list[str]
             for m in pattern.finditer(norm):
                 s, e = _orig_span(starts, ends, m.start(), m.end())
                 others.append(text[s:e])
+        # 별명(따옴표 안 낱말 — "별명은 '짱구'", "'꼬마박사'라는 별명")
+        for pattern in _NICKNAME_PATTERNS:
+            for m in pattern.finditer(norm):
+                s, e = _orig_span(starts, ends, m.start(1), m.end(1))
+                nick = text[s:e].strip()
+                if len(nick) >= 2:
+                    others.append(nick)
 
     def _excluded(word: str) -> bool:
         # 기존 등록어와 포함 관계면 제외 (부분/상위 문자열 모두)

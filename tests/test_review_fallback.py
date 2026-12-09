@@ -69,10 +69,13 @@ def test_rules_only_masks_then_restores_words():
 
 def test_ai_failure_message_variants():
     msg = ai_failure_message(PermissionError(f"401 UNAUTHENTICATED key={FAKE_KEY}"))
-    assert msg.startswith("Gemini API 호출 실패") and FAKE_KEY not in msg
+    assert msg.startswith("AI 호출 실패") and FAKE_KEY not in msg
+    assert "Gemini" not in msg
     credit = ai_failure_message(gemini.GeminiCreditError(gemini._CREDIT_MESSAGE))
     assert "크레딧" in credit and "GeminiCreditError" not in credit
-    assert "JSON" in ai_failure_message(json.JSONDecodeError("x", "doc", 0))
+    jmsg = ai_failure_message(json.JSONDecodeError("x", "doc", 0))
+    assert "형식 오류" in jmsg and "Gemini" not in jmsg
+    assert "Gemini" not in gemini._CREDIT_MESSAGE.split("(관리자:")[0]
     assert "키·크레딧" in AI_FAIL_TITLE
 
 

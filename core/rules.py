@@ -1454,10 +1454,10 @@ def _check_repeated_endings(text: str) -> _Group:
     if top_count / len(ends) <= 0.6:
         return [], []
     first = next(m for m in ends if m.group(1) == top_char)
-    msg = (
-        f"종결 어미 '~{top_char}.'이 {top_count}/{len(ends)}문장에서 반복됨 — "
-        "'~보임', '~드러남', '~기름' 등으로 다양화 권장"
-    )
+    # 고칠 방법은 AI 티 점검(core.aitell)과 같은 기준: '~보임'·'~드러남'·'~기름'은 상투 어미라 권하지 않는다.
+    from core.aitell import ENDING_REPEAT_HINT
+
+    msg = f"종결 어미 '~{top_char}.'이 {top_count}/{len(ends)}문장에서 반복됨 — {ENDING_REPEAT_HINT}"
     return [
         _issue(
             "style_repeat",
@@ -1466,7 +1466,7 @@ def _check_repeated_endings(text: str) -> _Group:
             first.end(),
             top_char,
             f"종결 어미 '~{top_char}.' 반복({top_count}/{len(ends)}문장)",
-            "'~보임', '~드러남', '~기름' 등으로 다양화",
+            ENDING_REPEAT_HINT,
         )
     ], [msg]
 

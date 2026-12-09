@@ -20,7 +20,7 @@ _UNMASK_FIELDS = ("word", "reason", "basis", "suggestion_1", "suggestion_2")
 
 AI_FAIL_TITLE = "AI 검토 실패 — 규칙 기반 검사 결과만 표시합니다 (키·크레딧 확인 필요)"
 AI_FAIL_CAPTION = "이 결과에는 AI 판단이 포함되지 않았습니다."
-_JSON_FAIL_MESSAGE = "Gemini 응답을 JSON으로 파싱하지 못했습니다. 다시 시도해 주세요."
+_JSON_FAIL_MESSAGE = "AI 응답을 읽지 못했습니다(형식 오류). 다시 시도해 주세요."
 
 
 def _rule_severity(item: dict) -> str:
@@ -135,4 +135,4 @@ def ai_failure_message(e: BaseException) -> str:
         return safe_error(e, with_type=False)
     if isinstance(e, json.JSONDecodeError):
         return _JSON_FAIL_MESSAGE
-    return f"Gemini API 호출 실패: {safe_error(e)}"
+    return f"AI 호출 실패: {safe_error(e)}"

@@ -747,9 +747,9 @@ class GeminiCreditError(RuntimeError):
 
 
 _CREDIT_MESSAGE = (
-    "Gemini API 사용 크레딧이 모두 소진되었거나 결제가 중단되었습니다. "
-    "Google AI Studio(ai.studio/projects)에서 크레딧을 충전하거나 "
-    "다른 API 키로 교체한 뒤 다시 시도해 주세요."
+    "AI 사용 크레딧이 모두 소진되었거나 결제가 중단되었습니다. 관리자에게 알려 주세요. "
+    "(관리자: Google AI Studio(ai.studio/projects)에서 크레딧을 충전하거나 "
+    "다른 API 키로 교체한 뒤 다시 시도해 주세요.)"
 )
 
 
@@ -916,7 +916,7 @@ def _gemini_text_raw_in(model, prompt, max_attempts, model_name, dl) -> str:
                     response = model.generate_content(prompt)
             text = strip_invisible(response.text or "").strip()
             if not text:
-                raise ValueError("Gemini가 빈 응답을 반환했습니다.")
+                raise ValueError("AI가 빈 응답을 보냈습니다.")
             return text
         except Exception as e:
             last_error = e
@@ -1143,7 +1143,7 @@ def analyze_with_gemini(
 
     parsed = _gemini_json(llm, user_prompt)
     if not isinstance(parsed, list):
-        raise ValueError("Gemini 응답이 JSON 배열 형식이 아닙니다.")
+        raise ValueError("AI 응답 형식이 올바르지 않습니다. 다시 시도해 주세요.")
 
     results = []
     for item in parsed:
@@ -1543,7 +1543,7 @@ def assess_quality_with_gemini(
     prompt = f"{data}\n\n위 텍스트를 루브릭으로 평가하여 JSON으로만 답하라."
     parsed = _gemini_json(llm, prompt)
     if not isinstance(parsed, dict) or "scores" not in parsed:
-        raise ValueError("Gemini 응답이 기대한 JSON 형식이 아닙니다.")
+        raise ValueError("AI 응답 형식이 올바르지 않습니다. 다시 시도해 주세요.")
     return normalize_quality(parsed)
 
 
@@ -1920,7 +1920,7 @@ def proofread_with_gemini(text: str, api_key: str, *, model: str | None = None) 
         "오탈자·표기 오류를 JSON 배열로만 답하라.",
     )
     if not isinstance(parsed, list):
-        raise ValueError("Gemini 응답이 JSON 배열 형식이 아닙니다.")
+        raise ValueError("AI 응답 형식이 올바르지 않습니다. 다시 시도해 주세요.")
     return [
         {
             "wrong": str(i.get("wrong", "")).strip(),
@@ -2190,7 +2190,7 @@ def verify_transcription_with_gemini(
     )
     parsed = _gemini_json(llm, contents + [instruction])
     if not isinstance(parsed, list):
-        raise ValueError("Gemini 응답이 JSON 배열 형식이 아닙니다.")
+        raise ValueError("AI 응답 형식이 올바르지 않습니다. 다시 시도해 주세요.")
     return [
         {
             "transcript": remove_mask(str(i.get("transcript", "")).strip(), mask_map),

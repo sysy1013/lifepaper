@@ -9,6 +9,16 @@ import zipfile
 import zlib
 from collections import Counter
 
+# 업로드 문서 XML은 defusedxml로 푼다(DTD·엔티티 선언 금지 — XXE·billion laughs 방어).
+# requirements.txt에 고정돼 있고, openpyxl도 설치돼 있으면 xlsx를 읽을 때 자동으로 쓴다.
+# 없을 때(구 환경)는 표준 파서 + 아래 DTD 선검사(_reject_xml_dtd)로 같은 입력을 막는다.
+try:
+    import defusedxml.ElementTree as _SAFE_ET
+    from defusedxml import DefusedXmlException as _DefusedError
+except ImportError:  # pragma: no cover — requirements에 고정돼 있어 보통은 없음
+    _SAFE_ET = None
+    _DefusedError = ValueError
+
 from core.lazy import lazy_module
 
 # pandas·olefile은 표/HWP를 실제로 다룰 때 처음 불러온다(첫 화면 import 지연 방지).
@@ -111,7 +121,12 @@ def check_xlsx_bytes(data: bytes) -> None:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             _check_zip(zf)
-    except zipfile.BadZipFile:
+            # XML 부품에 DTD·엔티티 선언이 있으면 거부(XXE·billion laughs) — openpyxl 파서 설정과 무관하게.
+            budget = [MAX_DECOMPRESSED_BYTES]
+            for name in zf.namelist():
+                if name.lower().endswith((".xml", ".rels", ".vml")):
+                    _reject_xml_dtd(_read_zip_entry(zf, name, budget))
+    except (zipfile.BadZipFile, zlib.error, EOFError):
         raise ValueError(_NOT_XLSX_MSG) from None
 
 
@@ -122,6 +137,7 @@ def check_table_columns(df, max_cols: int | None = None) -> None:
         raise ValueError(_TOO_MANY_COLS_MSG.format(max=limit))
 
 
+_XML_DTD_MSG = "문서 내부 구조가 비정상입니다(DTD 선언). 다른 형식으로 저장해 올려 주세요."
 _XML_DTD_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 
 
@@ -131,7 +147,19 @@ def _reject_xml_dtd(xml: bytes) -> None:
     정상 DOCX 본문(word/document.xml)에는 DOCTYPE이 없다. UTF-16 문서도 잡도록 NUL을 뺀 뒤 본다.
     """
     if _XML_DTD_RE.search(xml) or _XML_DTD_RE.search(xml.replace(b"\x00", b"")):
-        raise ValueError("문서 내부 구조가 비정상입니다(DTD 선언). 다른 형식으로 저장해 올려 주세요.")
+        raise ValueError(_XML_DTD_MSG)
+
+
+
+def _safe_xml_fromstring(xml: bytes):
+    """DTD·엔티티를 허용하지 않는 XML 파싱(defusedxml, 없으면 표준 파서 — 선검사 통과분만)."""
+    _reject_xml_dtd(xml)
+    if _SAFE_ET is None:  # pragma: no cover
+        return ET.fromstring(xml)
+    try:
+        return _SAFE_ET.fromstring(xml, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    except _DefusedError:
+        raise ValueError(_XML_DTD_MSG) from None
 
 
 def _read_zip_entry(zf: zipfile.ZipFile, name: str, budget: list[int]) -> bytes:
@@ -221,8 +249,7 @@ def extract_docx_text(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         _check_zip(zf)
         xml = _read_zip_entry(zf, "word/document.xml", [MAX_DECOMPRESSED_BYTES])
-    _reject_xml_dtd(xml)
-    root = ET.fromstring(xml)
+    root = _safe_xml_fromstring(xml)
     t_tag, br_tag, cr_tag, tab_tag = (f"{ns}t", f"{ns}br", f"{ns}cr", f"{ns}tab")
     paragraphs = []
     for para in root.iter(f"{ns}p"):

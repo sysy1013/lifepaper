@@ -243,8 +243,8 @@ RULEBOOK: dict[str, dict] = {
         "source": "사용자 정의 금칙어 (재학 학교 식별 정보 블라인드: " + GUIDE_COMMON + ")",
     },
     "gemini_other": {
-        "title": "Gemini 문맥 심사",
-        "summary": "Gemini가 문맥상 기재요령 위반 소지를 지적한 표현",
+        "title": "AI 문맥 심사",
+        "summary": "AI가 문맥상 기재요령 위반 소지를 지적한 표현",
         "exceptions": "",
         "source": GUIDE_COMMON,
     },
@@ -353,8 +353,8 @@ RULEBOOK: dict[str, dict] = {
         "source": "이미지 전사 결과 — 원본 이미지와 대조 필요",
     },
     "proofread": {
-        "title": "오탈자·맞춤법(Gemini)",
-        "summary": "Gemini 맞춤법 검사가 지적한 표기 오류",
+        "title": "오탈자·맞춤법(AI)",
+        "summary": "AI 맞춤법 검사가 지적한 표기 오류",
         "exceptions": "AI 판단이므로 교사가 최종 확인",
         "source": "한글 맞춤법(문체부 고시 제2017-12호) — AI 검사",
     },
