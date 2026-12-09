@@ -5347,6 +5347,14 @@ def _act_limit(sec, club_type: str) -> tuple[int, str]:
         return 0, str(e)
 
 
+FACT_LOCK_UI_NOTE = "🔒 입력에 없는 내용은 지어내지 않도록 했어요 — 그래도 꼭 사실과 맞는지 확인하세요."
+
+
+def render_fact_lock_note() -> None:
+    """초안 결과 근처 '사실 고정' 안내 한 줄(교사 확인 안내는 약화하지 않고 덧붙임)."""
+    st.caption(FACT_LOCK_UI_NOTE)
+
+
 def render_polish_note(note: str) -> None:
     """자동·수동 'AI 티 줄이기' 결과 한 줄 안내."""
     if note:
@@ -5737,6 +5745,7 @@ def render_activity_draft(sec_key: str) -> None:
         _signal_box = st.container()  # 점검을 계산한 뒤 결과 맨 위에 채운다
         render_guide_applied()
         st.warning("🧑‍🏫 " + (meta.get("notice") or ACTIVITY_AI_NOTICE))
+        render_fact_lock_note()
         if meta.get("repaired"):
             st.caption(
                 "🔧 1차 초안에서 기재 금지·분량·종결어미 문제가 발견되어 AI가 1회 자동 수정했습니다."
@@ -8474,6 +8483,7 @@ else:
             _signal_box = st.container()
             render_guide_applied()
             st.warning(f"🧑‍🏫 {AI_DRAFT_NOTICE}")
+            render_fact_lock_note()
             _exp = st.session_state.get(DRAFT_EXPAND_NOTE_KEY) or {}
             if _exp.get("note") and _exp.get("text") == draft:
                 st.info(f"📏 {_exp['note']} · 원래대로 하려면 아래 ↩️ 되돌리기")
@@ -8730,6 +8740,7 @@ else:
         render_step(2, f"일괄 생성 결과 ({len(batch)}건)")
         render_guide_applied()
         st.warning(f"🧑‍🏫 {AI_DRAFT_NOTICE}")
+        render_fact_lock_note()
 
         ok = [b for b in batch if not b["error"]]
         failed = [b for b in batch if b["error"]]
