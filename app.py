@@ -186,6 +186,7 @@ from core.gemini import (
     CONTINUE_MARK,
     MODEL_CHOICES,
     GeminiCreditError,
+    ServerCallLimitError,
     generate_activity_draft_masked,
     adjust_length_with_gemini,
     assess_quality_with_gemini,
@@ -610,6 +611,9 @@ def ai_fail_text(e: BaseException) -> str:
         return f"❌ {GUIDE_LEAK_MESSAGE}"
     if isinstance(e, ActivityNotAllowed):
         return f"🚫 {e}"
+    if isinstance(e, ServerCallLimitError):
+        # 서버 전체 호출 상한: 고정 안내만(요청은 보내지 않았고 입력은 그대로 있음)
+        return f"⏳ {e}"
     return f"❌ AI 응답을 받지 못했어요. 잠시 후 다시 눌러 주세요. (사유: {safe_error(e)})"
 _KEY_ERROR_RE = re.compile(
     r"\b40[13]\b|UNAUTHENTICATED|PERMISSION_DENIED|API[_ ]?KEY|INVALID_ARGUMENT.*key",
@@ -648,6 +652,8 @@ def safe_error(e: BaseException, with_type: bool = True, extra=()) -> str:
     if isinstance(e, GuideLeakError):
         _note_guide_leak()
         return GUIDE_LEAK_MESSAGE
+    if isinstance(e, ServerCallLimitError):
+        return str(e)  # 고정 안내 문구(유형 이름 없이)
     msg = _safe_error(e, with_type=with_type, extra=extra)
     note_ai_error(msg)
     return msg

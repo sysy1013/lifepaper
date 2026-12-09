@@ -577,6 +577,7 @@ class _GeminiModel:
     def generate_content(self, prompt: "str | list", model_name: str | None = None):
         # prompt는 문자열 또는 [Part(이미지/PDF)..., 지시문 문자열] 리스트 (contents= 그대로 전달)
         used = model_name or self._model_name or get_active_model()
+        _server_call_gate()  # 서버 전체 상한: 넘으면 요청을 보내지 않고 즉시 중단
         _count_api_call()
         try:
             response = self._client.models.generate_content(
@@ -588,6 +589,7 @@ class _GeminiModel:
             # 일부 모델은 thinking_budget(0 또는 상한)을 거부한다. 그 경우에만 사고 설정을 빼고 1회 재시도.
             if "thinking" not in str(e).lower():
                 raise
+            _server_call_gate()
             _count_api_call()
             _record_thinking_fallback(used)
             response = self._client.models.generate_content(
@@ -746,6 +748,29 @@ class GeminiCreditError(RuntimeError):
     """API 키의 크레딧이 소진되었거나 결제 문제로 호출이 막힌 경우."""
 
 
+class ServerCallLimitError(GeminiCreditError):
+    """서버 전체 AI 호출 상한(core.serverlimit) 도달 — 요청을 보내지 않았다.
+
+    GeminiCreditError를 이어받아 기존 표시 경로(친절 문구만 보임, 재시도·폴백 없이 즉시 중단)를 그대로 탄다.
+    kind: serverlimit.MINUTE | serverlimit.DAY
+    """
+
+    def __init__(self, kind: str):
+        from core import serverlimit
+
+        self.kind = kind
+        super().__init__(serverlimit.message_for(kind))
+
+
+def _server_call_gate() -> None:
+    """SDK 요청 직전 서버 전역 카운터 확인·증가. 상한이면 ServerCallLimitError(요청 안 보냄)."""
+    from core import serverlimit
+
+    kind = serverlimit.acquire()
+    if kind is not None:
+        raise ServerCallLimitError(kind)
+
+
 _CREDIT_MESSAGE = (
     "AI 사용 크레딧이 모두 소진되었거나 결제가 중단되었습니다. 관리자에게 알려 주세요. "
     "(관리자: Google AI Studio(ai.studio/projects)에서 크레딧을 충전하거나 "
@@ -896,6 +921,8 @@ def _try_fallbacks(model, prompt: str, primary: str, dl: "_Deadline") -> str | N
             if text:
                 return text
         except Exception as fe:
+            if isinstance(fe, ServerCallLimitError):
+                raise  # 서버 상한: 남은 폴백 모델도 보내지 않는다
             if _is_billing_error(fe):
                 raise GeminiCreditError(_CREDIT_MESSAGE) from fe
     return None
@@ -920,6 +947,9 @@ def _gemini_text_raw_in(model, prompt, max_attempts, model_name, dl) -> str:
             return text
         except Exception as e:
             last_error = e
+            # 서버 전체 호출 상한: 재시도·폴백 없이 그대로 올린다(요청을 보내지 않은 상태).
+            if isinstance(e, ServerCallLimitError):
+                raise
             # 크레딧 소진은 재시도·폴백이 무의미하므로 즉시 친절한 메시지로 중단한다.
             if _is_billing_error(e):
                 raise GeminiCreditError(_CREDIT_MESSAGE) from e

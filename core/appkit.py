@@ -558,12 +558,14 @@ class BatchAborted(RuntimeError):
 
 
 def classify_ai_error(e: BaseException) -> str | None:
-    """'credit' | 'auth' | 'rate' | 'budget' | None."""
+    """'credit' | 'auth' | 'rate' | 'budget' | 'server_limit' | None."""
     if isinstance(e, AiBudgetExceeded):
         return "budget"
     try:
-        from core.gemini import GeminiCreditError
+        from core.gemini import GeminiCreditError, ServerCallLimitError
 
+        if isinstance(e, ServerCallLimitError):
+            return "server_limit"
         if isinstance(e, GeminiCreditError):
             return "credit"
     except Exception:  # pragma: no cover
@@ -582,6 +584,7 @@ ABORT_REASONS = {
     "auth": "API 키 인증 오류(401·403)",
     "rate": "요청 한도(429) 오류가 연속 발생",
     "budget": "이번 세션 AI 호출 한도 도달",
+    "server_limit": "지금 AI 사용이 많아 잠시 멈춤(잠시 뒤 실패한 항목만 다시 실행)",
 }
 
 
@@ -637,7 +640,10 @@ class BatchControl:
         if isinstance(e, BatchAborted):
             return
         kind = classify_ai_error(e)
-        if kind in ("credit", "auth", "budget"):
+        if kind == "server_limit":
+            # 분당·일일 안내 문구(숫자·개인정보 없음)를 그대로 사유로 쓴다.
+            self.abort(str(e) or ABORT_REASONS[kind])
+        elif kind in ("credit", "auth", "budget"):
             self.abort(ABORT_REASONS[kind])
         elif kind == "rate":
             with self._lock:

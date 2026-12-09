@@ -68,6 +68,16 @@ import pytest as _pytest
 
 
 @_pytest.fixture(autouse=True)
+def _reset_server_call_limit():
+    """서버 전체 AI 호출 카운터(core.serverlimit)를 테스트마다 비워 서로 섞이지 않게 한다."""
+    from core import serverlimit
+
+    serverlimit.reset_for_tests()
+    yield
+    serverlimit.reset_for_tests()
+
+
+@_pytest.fixture(autouse=True)
 def _no_live_length_adjust(request, monkeypatch):
     """AppTest(slow)에서 초안 생성 뒤 '분량 자동 보정'이 실제 API를 부르지 않게 막는다.
 
