@@ -511,6 +511,9 @@ def neutralize_guide_markers(text) -> str:
 
     입력에 표식을 넣어 결과 측 표식·머리표 검사를 무력화하는 우회를 막는다(내용 글자는 그대로).
     """
+    if isinstance(text, (list, tuple)):
+        # 그림·PDF Part가 섞인 요청: 글(str)만 손보고 Part는 그대로 둔다(str()로 뭉개면 그림이 사라짐).
+        return [neutralize_guide_markers(p) if isinstance(p, str) else p for p in text]
     t = str(text or "")
     for r in _NEUTRAL_RES:
         t = r.sub("", t)
