@@ -28,6 +28,60 @@ MODE_REVIEW = "🔍 기재 금지 표현 검토"
 MODE_DRAFT = "✍️ 초안 쓰기 (세특·창체·행특)"
 MODE_GUIDE = "📖 사용 안내"
 MODE_OPTIONS = (MODE_REVIEW, MODE_DRAFT, MODE_GUIDE)
+# 첫 화면 작업 카드의 한 줄 설명(라디오 captions — 옵션 문자열은 그대로 둔다)
+MODE_CAPTIONS = (
+    "생기부 글에서 쓰면 안 되는 표현을 찾아 고쳐요",
+    "자기평가서·메모로 세특·창체·행특 초안을 만들어요",
+    "처음이면 여기부터 · 3분 안내",
+)
+# 작업 카드 둘째 줄 — 쓰임 예시 한 줄
+MODE_EXAMPLES = ("예: 이미 쓴 세특 점검", "예: 자기평가서로 새로 쓰기", "예: 무엇부터 할지 한눈에 보기")
+# 카드에 실제로 넘기는 captions: 설명 + 줄바꿈(마크다운 두 칸 공백) + 예시
+MODE_CARD_CAPTIONS = tuple(f"{c}  \n{e}" for c, e in zip(MODE_CAPTIONS, MODE_EXAMPLES))
+# 모드별 포인트 색 표식(core/theme.py .lp-mode-*) · 모드 바 아래 한 줄 소개
+MODE_SLUG = {MODE_REVIEW: "review", MODE_DRAFT: "draft", MODE_GUIDE: "guide"}
+MODE_INTRO = {
+    MODE_REVIEW: "AI가 금지 표현을 찾아 고칠 곳을 알려줘요",
+    MODE_DRAFT: "자기평가서·메모로 초안을 써 드려요",
+    MODE_GUIDE: "처음 쓰는 분을 위한 짧은 사용 안내예요",
+}
+# 입력 방식 카드 설명 (파일 · 붙여넣기 · 화면 캡처·사진 순서)
+INPUT_METHOD_CAPTIONS = ("한글·워드·PDF·명렬표 엑셀", "글을 복사해 그대로 붙이기", "캡처·사진·스캔본")
+# 처음 화면(아무 입력·결과 없음) 판정에 쓰는 세션 키
+FRESH_STATE_KEYS = (
+    "input_text", "review_files", "image_transcript", "review_result", "batch_review",
+    "draft_text", "batch_drafts", "performance_text",
+    "draft_subject", "observations_text", "eval_files", "draft_variants",
+)
+# 같은 판정에 쓰는 접두 키(창체·행특 영역별 입력칸 — 영역마다 key가 다르다)
+FRESH_STATE_PREFIXES = ("act_sec_draft_text_",)
+# 실제 실행 결과(검토·초안)가 있는지 — 첫 화면을 언제 접을지
+RESULT_STATE_KEYS = ("review_result", "batch_review", "draft_text", "batch_drafts", "draft_variants")
+
+
+def _filled(v) -> bool:
+    if isinstance(v, str):
+        return bool(v.strip())
+    return bool(v)
+
+
+def is_fresh_state(state) -> bool:
+    """입력·결과가 하나도 없으면 True (첫 화면 = 작업 카드 3장)."""
+    if any(_filled(state.get(k)) for k in FRESH_STATE_KEYS):
+        return False
+    try:
+        keys = list(state.keys())
+    except Exception:
+        keys = []
+    for k in keys:
+        if isinstance(k, str) and k.startswith(FRESH_STATE_PREFIXES) and _filled(state.get(k)):
+            return False
+    return True
+
+
+def has_result_state(state) -> bool:
+    """검토·초안 실행 결과가 하나라도 있으면 True."""
+    return any(_filled(state.get(k)) for k in RESULT_STATE_KEYS)
 
 DRAFT_EDIT_LABEL = "초안 — 여기서 고친 내용이 점검·다운로드에 반영됩니다"
 REVISED_EDIT_LABEL = "수정본 — 여기서 고친 내용이 점검·다운로드에 반영됩니다"

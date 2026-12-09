@@ -7,6 +7,8 @@
 
 - 뉴트럴: 흰 바탕 · 따뜻한 회색 면 · 1px 헤어라인 · 버튼/입력 8px · 카드 12px 모서리
 - 포인트: 보라(#5645D4) — 주요 버튼 채움·로고·현재 단계/선택 상태·포커스 링에만 쓴다
+- 모드별 포인트: 초안 쓰기는 청록(#0F766E), 사용 안내는 회색 — 현재 단계 칩·스테퍼 현재 원·
+  선택 카드·본문 주요 버튼에만 적용(모드 바 아래 .lp-mode-* 표식 + .stMain:has())
 - 조용한 안내(.lp-note): 뉴트럴 옅은 면 + 헤어라인 + 왼쪽 회색 띠 — 경고(st.warning)보다 약해 보이게
 - 판정 색: 옅은 바탕 + 진한 글자(WCAG AA) — 기재 불가 빨강 · 수정 필요 주황 ·
   확인 필요/교사 판단 필요 호박 · 권고 따뜻한 회색 · 통과 초록
@@ -15,7 +17,9 @@
 여기서 렌더하는 HTML은 모두 코드가 정한 정적 문자열이다. 동적 값은 html.escape를 거친다.
 """
 
+import functools
 import html
+import re
 
 import streamlit as st
 
@@ -47,6 +51,20 @@ _CSS = """
   --lp-on-accent: #FFFFFF;
   --lp-ring: 0 0 0 3px rgba(86,69,212,0.22);
 
+  /* 모드별 포인트 — 초안 쓰기 = 차분한 청록(흰 글자 on draft 5.47:1 · on hover 7.58:1,
+     draft 글자 on 흰 바탕 5.47:1 · on 옅은 면 4.84:1), 사용 안내 = 뉴트럴 회색.
+     현재 단계 칩·스테퍼 현재 원·선택 카드·본문 주요 버튼에만 쓴다(.lp-mode-* 표식). */
+  --lp-draft: #0F766E;
+  --lp-draft-hover: #115E59;
+  --lp-draft-text: #0F766E;
+  --lp-draft-soft: #E6F4F2;
+  --lp-draft-line: #BFE3DE;
+  --lp-neutral: #4A4843;
+  --lp-neutral-hover: #37352F;
+  --lp-neutral-text: #5D5B54;
+  --lp-neutral-soft: #F1F0EE;
+  --lp-neutral-line: #C8C4BE;
+
   /* 입력창 테두리·라디오 동그라미 등 비텍스트 경계 — 흰 바탕 4.33:1 · 가라앉은 면 3.97:1 */
   --lp-ctl-border: #7D7973;
   /* 보조 버튼·업로드 영역 테두리 — 흰 바탕 3.18:1 (헤어라인 --lp-line은 장식용이라 그대로) */
@@ -57,11 +75,15 @@ _CSS = """
 
   --lp-shadow-sm: 0 1px 2px rgba(15,15,15,0.04);
   --lp-shadow: 0 1px 2px rgba(15,15,15,0.04), 0 4px 12px rgba(15,15,15,0.06);
+  /* 작업 카드 hover 테두리 — 헤어라인보다 한 단계 진하게(비텍스트 3:1) */
+  --lp-card-hover: #949089;
 
   /* 판정 — 글자 / 바탕 / 테두리 / 막대(채움) */
   --v-ban: #B42318; --v-ban-bg: #FEF3F2; --v-ban-line: #FECDCA; --v-ban-fill: #F04438;
   --v-fix: #B93815; --v-fix-bg: #FEF6EE; --v-fix-line: #F9DBAF; --v-fix-fill: #EF6820;
   --v-chk: #93370D; --v-chk-bg: #FFFAEB; --v-chk-line: #FEDF89; --v-chk-fill: #F79009;
+  /* '확인 필요' 하이라이트 점선 밑줄 — 옅은 바탕(#FFFAEB) 위 3.3:1 (채움색 #F79009는 3:1 미달) */
+  --v-chk-dash: #DC6803;
   --v-jdg: #854A0E; --v-jdg-bg: #FEFBE8; --v-jdg-line: #FDE272; --v-jdg-fill: #EAAA08;
   --v-adv: #5D5B54; --v-adv-bg: #F1F0EE; --v-adv-line: #E5E3DF; --v-adv-fill: #A4A097;
   --v-ok:  #067647; --v-ok-bg:  #ECFDF3; --v-ok-line:  #ABEFC6; --v-ok-fill:  #17B26A;
@@ -127,7 +149,8 @@ _CSS = """
 
 /* ── 단계 제목 (1 → 2 → 3 …) ── */
 .lp-step { display: flex; align-items: center; gap: 12px; margin: 32px 0 16px; }
-[data-testid="stColumn"] .lp-step,
+[data-testid="stColumn"] .lp-step { margin-top: 0; }
+/* :has()를 모르는 브라우저는 이 규칙 하나만 버린다(목록에 섞으면 위 규칙까지 함께 무효) */
 [data-testid="stElementContainer"]:has(hr) + [data-testid="stElementContainer"] .lp-step { margin-top: 0; }
 .lp-step-n {
   flex: none; width: 28px; height: 28px; border-radius: 50%;
@@ -231,7 +254,7 @@ _CSS = """
 .lp-hl-chk, .lp-doc span[style*="fff3cd"], .lp-doc span[style*="255, 243, 205"] {
   /* 기재 불가(실선 밑줄)와 색 말고도 구별되게 점선 밑줄 */
   background: var(--v-chk-bg) !important; color: var(--v-chk) !important;
-  border-bottom: 2px dashed var(--v-chk-fill, var(--v-chk)) !important;
+  border-bottom: 2px dashed var(--v-chk-dash, var(--v-chk)) !important;
   box-shadow: none; border-radius: 4px 4px 0 0; padding: 1px 3px;
 }
 
@@ -280,7 +303,8 @@ _CSS = """
    Streamlit 업그레이드 뒤 세그먼트 칸에 동그라미가 다시 보이거나 일반 라디오
    테두리가 흐려지면 이 블록만 고치면 된다. (깨져도 기능엔 영향 없음, 모양만 바뀜) */
 /* 세그먼트형: 동그라미를 숨기고 칸 전체를 선택 영역으로 */
-[class*="st-key-lp_seg"] [data-testid="stRadioOption"] div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid]) { display: none !important; }
+[class*="st-key-lp_seg"] [data-testid="stRadioOption"] div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid]),
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"] div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid]) { display: none !important; }
 /* 일반 라디오: 선택 안 된 동그라미 테두리를 또렷하게 (비텍스트 대비 ≥3:1) */
 [data-testid="stRadioOption"]:not(:has(input:checked)) div:has(> [data-testid="stMarkdownContainer"]) > div:not([data-testid]) {
   /* 1.62까지: 바깥 원 배경+안쪽 흰 원(14px)으로 테두리 표현 / 1.68: border로 표현, 안쪽 원 0px.
@@ -319,9 +343,12 @@ _CSS = """
 /* 그 밖의 키보드로 닿는 요소도 같은 2px 외곽선 */
 .stApp a:focus-visible, .stApp summary:focus-visible,
 .stApp [role="checkbox"]:focus-visible, .stApp [role="switch"]:focus-visible,
-.stApp label:has(> input[type="checkbox"]:focus-visible),
 [data-testid="stFileUploader"] button:focus-visible,
 [data-testid="stButtonGroup"] button:focus-visible {
+  outline: 2px solid var(--lp-accent-text) !important; outline-offset: 2px !important;
+}
+/* :has() 규칙은 따로 — 모르는 브라우저(구형 Firefox ESR)가 위 목록 전체를 버리지 않게 */
+.stApp label:has(> input[type="checkbox"]:focus-visible) {
   outline: 2px solid var(--lp-accent-text) !important; outline-offset: 2px !important;
 }
 @media (max-width: 640px) {
@@ -424,11 +451,276 @@ _CSS = """
 .stMain [data-testid="stMarkdownContainer"] { overflow-wrap: anywhere; }
 .stMain [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* ════ 구조 리뉴얼 (docs/design-renewal.md) — 평면 카드 · 스텝 · 판정 배너 ════
+   카드는 평면 + 1px 헤어라인 + 12px 모서리, 기본 그림자 없음(hover·선택만 level 1).
+   그라데이션·장식 그림자·움직이는 효과 없음. 버튼 모서리는 config.toml 한 곳에서. */
+
+/* ── 첫 화면 소개(제목 한 줄 + 설명 + 신뢰 한 줄) ── */
+.lp-intro { margin: 8px 0 24px; }
+.lp-intro-t {
+  font-size: 22px !important; font-weight: 600 !important; line-height: 1.35 !important;
+  letter-spacing: -0.02em; color: var(--lp-text); margin: 0 0 4px !important; padding: 0 !important;
+}
+.lp-intro [data-testid="stHeadingWithActionElements"] { margin: 0 !important; padding: 0 !important; }
+.lp-intro [data-testid="stHeaderActionElements"] { display: none !important; }
+.lp-intro-sub { margin: 0; font-size: 16px; line-height: 1.6; color: var(--lp-text-2); }
+.lp-intro .lp-trust { margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: var(--lp-muted); }
+
+/* ── 카드형 라디오 (작업 고르기 · 입력 방식 · 작성 영역) ──
+   라디오 위젯은 그대로 두고 옵션 칸만 카드처럼 보이게 한다(위젯 key·옵션 문자열 불변). */
+[class*="st-key-lp_cards"] [data-testid="stElementContainer"],
+[class*="st-key-lp_cards"] [data-testid="stRadio"] { width: 100% !important; }
+[class*="st-key-lp_cards"] [data-testid="stWidgetLabel"] p { font-size: 14px; font-weight: 600; color: var(--lp-muted); }
+[class*="st-key-lp_cards"] [role="radiogroup"] {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;
+  width: 100%; box-sizing: border-box; align-items: stretch;
+}
+[class*="st-key-lp_cards"] [role="radiogroup"] > div { display: flex; margin: 0 !important; min-width: 0; }
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"] {
+  flex: 1 1 auto; width: 100%; box-sizing: border-box; margin: 0 !important;
+  min-height: 112px; padding: 20px; border-radius: 12px; cursor: pointer;
+  display: flex; align-items: flex-start;
+  border: 1px solid var(--lp-line); background: var(--lp-surface);
+  transition: border-color .12s ease, box-shadow .12s ease, background-color .12s ease;
+}
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"] p {
+  font-size: 17px; font-weight: 600 !important; line-height: 1.4; color: var(--lp-text);
+}
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"] [data-testid="stCaptionContainer"],
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"] [data-testid="stCaptionContainer"] p {
+  margin-top: 4px; font-size: 14.5px; font-weight: 400 !important; line-height: 1.55; color: var(--lp-muted);
+}
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"] div:has(> [data-testid="stCaptionContainer"]) { padding-left: 0 !important; }
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"]:hover {
+  border-color: var(--lp-card-hover); box-shadow: var(--lp-shadow-sm);
+}
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:checked) {
+  border-color: var(--lp-accent-text);
+  box-shadow: inset 0 0 0 1px var(--lp-accent-text); background: var(--lp-accent-soft);
+}
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:checked) p { color: var(--lp-accent-text) !important; }
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:checked) [data-testid="stCaptionContainer"] p { color: var(--lp-text-2) !important; }
+[class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:focus-visible) {
+  outline: 2px solid var(--lp-accent-text); outline-offset: 2px;
+}
+/* 입력 방식·작성 영역 카드는 낮게 */
+[class*="st-key-lp_cards_input"] [data-testid="stRadioOption"],
+[class*="st-key-lp_cards_act"] [data-testid="stRadioOption"] { min-height: 76px; padding: 14px 16px; }
+[class*="st-key-lp_cards_input"] [role="radiogroup"],
+[class*="st-key-lp_cards_act"] [role="radiogroup"] { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+[class*="st-key-lp_cards_input"] [data-testid="stRadioOption"] p,
+[class*="st-key-lp_cards_act"] [data-testid="stRadioOption"] p { font-size: 16px; }
+@media (max-width: 640px) {
+  [class*="st-key-lp_cards"] [role="radiogroup"] { grid-template-columns: 1fr; }
+  [class*="st-key-lp_cards"] [data-testid="stRadioOption"] { min-height: 72px; padding: 14px 16px; }
+}
+
+/* ── 단계 카드 (st.container(border=True, key="lp_card_…")) ── */
+[class*="st-key-lp_card_"] {
+  border-radius: 12px; padding: 20px 24px; margin-bottom: 24px;
+  background: var(--lp-surface); box-shadow: none;
+}
+[class*="st-key-lp_card_"] .lp-step { margin-top: 0; }
+@media (max-width: 640px) { [class*="st-key-lp_card_"] { padding: 16px; } }
+
+/* ── 단계 제목 오른쪽 상태 칩 ── */
+.lp-step-status {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; min-height: 28px;
+  padding: 0 10px; border-radius: 999px; font-size: 14px; font-weight: 600; line-height: 1;
+  color: var(--lp-muted); background: var(--lp-sunken); border: 1px solid var(--lp-line);
+}
+.lp-step-status.is-now { color: var(--lp-accent-text); background: var(--lp-accent-soft); border-color: var(--lp-accent-line); }
+.lp-step-status.is-done { color: var(--v-ok); background: var(--v-ok-bg); border-color: var(--v-ok-line); }
+
+/* ── 진행 표시(스테퍼) — 작은 원 + 글자, 굵은 막대 없음 ── */
+.lp-stepper {
+  display: flex !important; flex-wrap: wrap; align-items: center; gap: 8px;
+  list-style: none; margin: 0 0 24px !important; padding: 0 !important; counter-reset: s;
+}
+.lp-stepper li {
+  display: flex; align-items: center; gap: 8px; margin: 0 !important; padding: 0;
+  font-size: 15px; font-weight: 500; line-height: 1.4; color: var(--lp-muted);
+}
+.lp-stepper li + li::before {
+  content: ""; width: 24px; height: 1px; background: var(--lp-line-strong); margin-right: 0;
+}
+.lp-stepper .n {
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+  color: var(--lp-muted); background: var(--lp-sunken); box-shadow: inset 0 0 0 1px var(--lp-line-strong);
+}
+.lp-stepper .n svg { width: 14px; height: 14px; display: block; }
+.lp-stepper li.is-done { color: var(--lp-text-2); }
+.lp-stepper li.is-done .n { color: var(--v-ok); background: var(--v-ok-bg); box-shadow: inset 0 0 0 1px var(--v-ok-line); }
+.lp-stepper li.is-now { color: var(--lp-text); font-weight: 700; }
+.lp-stepper li.is-now .n { background: var(--lp-accent); color: var(--lp-on-accent); box-shadow: none; }
+.lp-stepper-m { display: none; }
+.lp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 640px) {
+  /* 좁은 화면: 단계 목록은 화면에서만 감추고(.lp-sr 방식) 화면 읽기 프로그램엔 그대로 읽힌다 —
+     보이는 'n/전체' 한 줄(.lp-stepper-m)은 aria-hidden이라 중복으로 읽히지 않는다 */
+  .lp-stepper {
+    position: absolute !important; width: 1px !important; height: 1px !important;
+    overflow: hidden !important; clip: rect(0 0 0 0) !important; white-space: nowrap !important;
+    margin: 0 !important;
+  }
+  .lp-stepper-m { display: block; margin: 0 0 16px; }
+  .lp-stepper-m p { margin: 0 0 6px !important; font-size: 15px; font-weight: 600; color: var(--lp-text); }
+  .lp-progress { height: 4px; border-radius: 999px; background: var(--lp-sunken); overflow: hidden; }
+  .lp-progress span { display: block; height: 100%; background: var(--lp-accent); }
+}
+
+/* ── 판정 배너 (결과 맨 위 한 줄) — 의미색 옅은 바탕 + 왼쪽 띠, 알림과 같은 문법 ── */
+.lp-verdict-banner {
+  border-radius: 12px; padding: 12px 16px 12px 18px; margin: 0 0 12px;
+  font-size: 17px; font-weight: 700; line-height: 1.45; letter-spacing: -0.01em;
+}
+.lp-verdict-banner .sub { display: block; margin-top: 2px; font-size: 14px; font-weight: 500; }
+.lp-verdict-banner.is-ban { background: var(--v-ban-bg); box-shadow: inset 4px 0 0 var(--v-ban-fill); color: var(--v-ban); }
+.lp-verdict-banner.is-chk { background: var(--v-chk-bg); box-shadow: inset 4px 0 0 var(--v-chk-fill); color: var(--v-chk); }
+.lp-verdict-banner.is-ok  { background: var(--v-ok-bg);  box-shadow: inset 4px 0 0 var(--v-ok-fill);  color: var(--v-ok); }
+
+/* ── 이슈 카드 (원문 → 수정 제안) ── */
+[class*="st-key-lp_issue_"] { border-radius: 12px; padding: 14px 16px; margin-bottom: 8px; box-shadow: none; background: var(--lp-subtle); }
+.lp-issue-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.lp-issue-head .lp-chip { min-height: 28px; }
+.lp-issue-line { font-size: 14px; color: var(--lp-muted); font-variant-numeric: tabular-nums; }
+.lp-issue-body { font-size: 16px; line-height: 1.7; color: var(--lp-text); overflow-wrap: anywhere; }
+.lp-issue-body .arrow { color: var(--lp-muted); margin: 0 6px; }
+.lp-issue-body b { font-weight: 700; }
+
+/* ── 파일 드롭존(크게) ── */
+.st-key-lp_drop [data-testid="stFileUploaderDropzone"] {
+  min-height: 160px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 8px;
+}
+.st-key-lp_drop [data-testid="stFileUploaderDropzone"]::before { content: "📄"; font-size: 28px; line-height: 1; }
+@media (max-width: 640px) { .st-key-lp_drop [data-testid="stFileUploaderDropzone"] { min-height: 120px; } }
+
+/* ── 화면 아래에 붙는 실행 영역 ── */
+[class*="st-key-lp_action"] {
+  position: sticky; bottom: 0; z-index: 5; background: var(--lp-bg);
+  border-top: 1px solid var(--lp-line); padding: 12px 0 calc(12px + env(safe-area-inset-bottom));
+}
+/* 1.5x+: 키 컨테이너를 같은 높이의 stLayoutWrapper가 한 번 더 감싸서 위 sticky는 움직일 틈이 없다
+   (실제 브라우저 확인) — 감싸는 래퍼를 붙인다. 붙는 범위는 본문 세로 블록 안: 실행 영역보다 위(입력)를
+   지날 때만 화면 아래에 붙고, 아래(결과)로 내려가면 제자리에 놓여 결과를 가리지 않는다.
+   :has()를 모르는 브라우저는 붙지 않을 뿐(따로 둔 규칙이라 다른 규칙엔 영향 없음). */
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-lp_action"]) { position: sticky; bottom: 0; z-index: 5; }
+@media (max-width: 640px) {
+  [class*="st-key-lp_action"] [data-testid="stBaseButton-primary"] { min-height: 56px; width: 100%; }
+}
+
+/* ── 안내 체크리스트 카드 ── */
+.lp-check-t { font-size: 17px; font-weight: 600; color: var(--lp-text); margin: 0 0 8px; }
+.lp-check { list-style: none; margin: 0 !important; padding: 0 !important; counter-reset: c; }
+.lp-check li {
+  display: flex; align-items: flex-start; gap: 10px; margin: 0 0 8px !important;
+  font-size: 16px; line-height: 1.55; color: var(--lp-text-2);
+}
+.lp-check li::before {
+  counter-increment: c; content: counter(c);
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 700; color: var(--lp-muted);
+  background: var(--lp-sunken); box-shadow: inset 0 0 0 1px var(--lp-line-strong);
+}
+.lp-check.is-plain li::before { content: "•"; counter-increment: none; }
+
 /* ── 사이드바 다시 펼치기 버튼: 손가락 탭 최소 44px ── */
 [data-testid="stExpandSidebarButton"],
 [data-testid="stSidebarCollapsedControl"] button {
   min-width: 44px !important; min-height: 44px !important;
   width: 44px !important; height: 44px !important;
+}
+
+/* ════ 모드별 포인트 (검토 = 보라 · 초안 쓰기 = 청록 · 사용 안내 = 회색) ════
+   app.py가 모드 바 바로 아래에 .lp-mode-intro.lp-mode-{review|draft|guide} 줄을 그린다.
+   본문(.stMain)이 그 표식을 품으면 --lp-mode-* 값을 바꾸고, 아래 곳만 그 값을 쓴다:
+   현재 단계 칩 · 스테퍼 현재 원 · 선택 카드 · 본문 세그먼트 선택 칸 · 본문 주요 버튼.
+   로고·포커스 링·입력 포커스·모드 바는 그대로 보라(사이드바도 .stMain 밖이라 그대로).
+   :has()는 Streamlit 1.59–1.68 모두에서 DOM 구조와 무관하게 동작한다(표식은 클래스로만 찾음). */
+.stMain:has(.lp-mode-draft) {
+  --lp-mode: var(--lp-draft); --lp-mode-hover: var(--lp-draft-hover);
+  --lp-mode-text: var(--lp-draft-text); --lp-mode-soft: var(--lp-draft-soft);
+  --lp-mode-line: var(--lp-draft-line);
+}
+.stMain:has(.lp-mode-guide) {
+  --lp-mode: var(--lp-neutral); --lp-mode-hover: var(--lp-neutral-hover);
+  --lp-mode-text: var(--lp-neutral-text); --lp-mode-soft: var(--lp-neutral-soft);
+  --lp-mode-line: var(--lp-neutral-line);
+}
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) .lp-step-n {
+  background: var(--lp-mode-soft); color: var(--lp-mode-text); box-shadow: inset 0 0 0 1px var(--lp-mode-line);
+}
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) .lp-step-status.is-now {
+  color: var(--lp-mode-text); background: var(--lp-mode-soft); border-color: var(--lp-mode-line);
+}
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) .lp-stepper li.is-now .n,
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) .lp-progress span { background: var(--lp-mode); color: var(--lp-on-accent); }
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:checked) {
+  border-color: var(--lp-mode-text);
+  box-shadow: inset 0 0 0 1px var(--lp-mode-text); background: var(--lp-mode-soft);
+}
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:checked) p { color: var(--lp-mode-text) !important; }
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [class*="st-key-lp_cards"] [data-testid="stRadioOption"]:has(input:checked) [data-testid="stCaptionContainer"] p { color: var(--lp-text-2) !important; }
+/* 본문 세그먼트(분량 기준 등)의 선택 칸도 모드 색 — 포커스 외곽선은 보라 그대로, 모드 바(lp_seg_mode)는 제외 */
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [class*="st-key-lp_seg"]:not(.st-key-lp_seg_mode) [data-testid="stRadioOption"]:has(input:checked) {
+  box-shadow: inset 0 0 0 1.5px var(--lp-mode-text), var(--lp-seg-on-shadow);
+}
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [class*="st-key-lp_seg"]:not(.st-key-lp_seg_mode) [data-testid="stRadioOption"]:has(input:checked) p { color: var(--lp-mode-text) !important; }
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [data-testid="stBaseButton-primary"] {
+  background: var(--lp-mode); border-color: var(--lp-mode); color: var(--lp-on-accent);
+}
+.stMain:has(:is(.lp-mode-draft, .lp-mode-guide)) [data-testid="stBaseButton-primary"]:hover:not(:disabled) {
+  background: var(--lp-mode-hover); border-color: var(--lp-mode-hover); color: var(--lp-on-accent);
+}
+/* 사용 안내의 주요 버튼은 회색 채움이면 '꺼진 버튼'처럼 보인다 — 기본 보라로 되돌린다 */
+.stMain:has(.lp-mode-guide) [data-testid="stBaseButton-primary"] {
+  background: var(--lp-accent); border-color: var(--lp-accent); color: var(--lp-on-accent);
+}
+.stMain:has(.lp-mode-guide) [data-testid="stBaseButton-primary"]:hover:not(:disabled) {
+  background: var(--lp-accent-hover); border-color: var(--lp-accent-hover); color: var(--lp-on-accent);
+}
+
+/* ── 모드 바 아래 한 줄 소개 (모드마다 다른 문장) ── */
+.lp-mode-intro {
+  display: flex; align-items: center; gap: 8px; margin: 4px 0 8px;
+  font-size: 15px; line-height: 1.55; color: var(--lp-text-2);
+}
+.lp-mode-intro::before {
+  content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lp-accent);
+}
+.lp-mode-intro.lp-mode-draft::before { background: var(--lp-draft); }
+.lp-mode-intro.lp-mode-guide::before { background: var(--lp-neutral); }
+/* 첫 화면에선 문장 없이 표식만 — 빈 줄 자리를 차지하지 않게 감춘다 */
+.lp-mode-intro.is-marker { display: none !important; }
+[data-testid="stElementContainer"]:has(> * .lp-mode-intro.is-marker) { display: none !important; }
+
+/* ── 첫 화면 작업 카드: 카드마다 작은 색 표식(검토 보라 · 초안 청록 · 안내 회색) ──
+   1.68+는 옵션마다 래퍼 div, 1.59–1.62는 label이 직계 자식 → 두 경로를 함께 적는다. */
+.st-key-lp_cards_mode [data-testid="stRadioOption"] { position: relative; padding-right: 48px; }
+.st-key-lp_cards_mode [data-testid="stRadioOption"]::after {
+  content: ""; position: absolute; top: 22px; right: 22px;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--lp-card-tint, var(--lp-accent));
+  box-shadow: 0 0 0 6px var(--lp-card-tint-soft, var(--lp-accent-soft));
+}
+.st-key-lp_cards_mode [role="radiogroup"] > [data-testid="stRadioOption"]:nth-child(1),
+.st-key-lp_cards_mode [role="radiogroup"] > :nth-child(1) > [data-testid="stRadioOption"] {
+  --lp-card-tint: var(--lp-accent); --lp-card-tint-soft: var(--lp-accent-soft);
+}
+.st-key-lp_cards_mode [role="radiogroup"] > [data-testid="stRadioOption"]:nth-child(2),
+.st-key-lp_cards_mode [role="radiogroup"] > :nth-child(2) > [data-testid="stRadioOption"] {
+  --lp-card-tint: var(--lp-draft); --lp-card-tint-soft: var(--lp-draft-soft);
+}
+.st-key-lp_cards_mode [role="radiogroup"] > [data-testid="stRadioOption"]:nth-child(3),
+.st-key-lp_cards_mode [role="radiogroup"] > :nth-child(3) > [data-testid="stRadioOption"] {
+  --lp-card-tint: var(--lp-neutral); --lp-card-tint-soft: var(--lp-neutral-soft);
+}
+@media (max-width: 640px) {
+  .st-key-lp_cards_mode [data-testid="stRadioOption"]::after { top: 18px; right: 18px; }
 }
 
 /* 움직임 줄이기: 전환·장식 애니메이션은 끄되, 진행 중임을 알리는 스피너는 계속 돈다 */
@@ -452,12 +744,14 @@ _MARK_SVG = (
 )
 
 
-# 어두운 테마 토큰 — 한 곳에서만 정의한다. build_css가 테마 판정에 따라
-# :root에 직접 넣거나(사용자가 Streamlit 메뉴에서 Dark 선택) prefers-color-scheme
-# 미디어 쿼리로 감싼다(테마 정보를 모를 때). 대비는 WCAG 계산값 기준:
+# 어두운 테마 토큰 — 한 곳에서만 정의한다. build_css가 prefers-color-scheme 미디어 쿼리
+# (대체 경로)와 .stApp light-dark() 블록(Streamlit 앱 테마를 따름) 두 곳에 함께 넣는다.
+# 대비는 WCAG 계산값 기준:
 # 흰 글자 on --lp-accent 5.62:1 / on --lp-accent-hover 4.63:1(hover는 더 밝게),
 # --lp-accent-text on 배경 8.34:1, --lp-ctl-border on 배경 4.59:1(입력 면 4.25 · 가라앉은 면 4.0),
-# --lp-btn-border on 배경 3.21:1, 본문 14.5:1 · 흐린 글자 7.04:1.
+# --lp-btn-border on 배경 3.6:1 · 카드 면(#202020) 3.3:1, 본문 14.5:1 · 흐린 글자 7.04:1.
+# 모드 포인트: 흰 글자 on --lp-draft 5.07 / hover 4.67, --lp-draft-text on 배경 9.8 · 옅은 면 6.7;
+# 흰 글자 on --lp-neutral 5.24 / hover 4.61, 채움 on 배경 3.47(청록)·3.35(회색).
 _DARK_TOKENS = """
   --lp-bg: #191919;
   --lp-surface: #202020;
@@ -476,17 +770,30 @@ _DARK_TOKENS = """
   --lp-accent-line: rgba(180,169,247,0.30);
   --lp-ring: 0 0 0 3px rgba(180,169,247,0.30);
 
+  --lp-draft: #0E7C72;
+  --lp-draft-hover: #12827A;
+  --lp-draft-text: #5FD4C4;
+  --lp-draft-soft: rgba(20,184,166,0.16);
+  --lp-draft-line: rgba(95,212,196,0.30);
+  --lp-neutral: #6E6C67;
+  --lp-neutral-hover: #77756F;
+  --lp-neutral-text: #CFCFCB;
+  --lp-neutral-soft: rgba(164,160,151,0.14);
+  --lp-neutral-line: rgba(164,160,151,0.30);
+
   --lp-ctl-border: #85827C;
-  --lp-btn-border: #6B6964;
+  --lp-btn-border: #73716B;
   --lp-seg-on: #383838;
   --lp-seg-on-shadow: inset 0 0 0 1px #4A4A4A, 0 1px 2px rgba(0,0,0,.4);
 
   --lp-shadow-sm: 0 1px 2px rgba(0,0,0,0.35);
   --lp-shadow: 0 1px 2px rgba(0,0,0,0.35);
+  --lp-card-hover: #75726C;
 
   --v-ban: #FDA29B; --v-ban-bg: rgba(240,68,56,0.14);  --v-ban-line: rgba(240,68,56,0.32);  --v-ban-fill: #F97066;
   --v-fix: #FDBA74; --v-fix-bg: rgba(239,104,32,0.14); --v-fix-line: rgba(239,104,32,0.32); --v-fix-fill: #F38744;
   --v-chk: #FEC84B; --v-chk-bg: rgba(247,144,9,0.13);  --v-chk-line: rgba(247,144,9,0.30);  --v-chk-fill: #FDB022;
+  --v-chk-dash: #FDB022;
   --v-jdg: #FDE272; --v-jdg-bg: rgba(234,170,8,0.12);  --v-jdg-line: rgba(234,170,8,0.30);  --v-jdg-fill: #FAC515;
   --v-adv: #CFCFCB; --v-adv-bg: rgba(164,160,151,0.14); --v-adv-line: rgba(164,160,151,0.28); --v-adv-fill: #787671;
   --v-ok:  #75E0A7; --v-ok-bg:  rgba(23,178,106,0.14); --v-ok-line:  rgba(23,178,106,0.30); --v-ok-fill:  #47CD89;
@@ -505,27 +812,105 @@ def _current_theme_type() -> str | None:
     return value if value in ("light", "dark") else None
 
 
-def build_css(theme_type: str | None = None) -> str:
-    """테마 종류에 맞춘 CSS 문자열.
+_TOKEN_RE = re.compile(r"(--[\w-]+):\s*([^;]+);")
+_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{3,8}|rgba?\([^)]*\)")
 
-    - 'dark': 어두운 토큰을 :root에 바로 넣는다 (OS 설정과 무관하게 Streamlit 선택을 따름)
-    - 'light': 밝은 토큰만 (OS가 어두워도 덮어쓰지 않음)
-    - None: 테마를 모를 때 — prefers-color-scheme 미디어 쿼리로 대체
+# 그림자처럼 색 하나가 아닌 토큰은 부분마다 light-dark()로 짝을 맞춘다
+# (밝음/어두움 값은 :root 블록·_DARK_TOKENS와 같다 — 테스트가 대조).
+_PAIRED_LIGHT_DARK = {
+    "--lp-ring": "0 0 0 3px light-dark(rgba(86,69,212,0.22), rgba(180,169,247,0.30))",
+    "--lp-seg-on-shadow": (
+        "inset 0 0 0 1px light-dark(transparent, #4A4A4A), "
+        "0 1px 2px light-dark(rgba(15,15,15,0.08), rgba(0,0,0,.4)), "
+        "0 1px 6px light-dark(rgba(15,15,15,0.06), transparent)"
+    ),
+    "--lp-shadow-sm": "0 1px 2px light-dark(rgba(15,15,15,0.04), rgba(0,0,0,0.35))",
+    "--lp-shadow": (
+        "0 1px 2px light-dark(rgba(15,15,15,0.04), rgba(0,0,0,0.35)), "
+        "0 4px 12px light-dark(rgba(15,15,15,0.06), transparent)"
+    ),
+}
+
+
+def _tokens(src: str) -> dict[str, str]:
+    return {k: " ".join(v.split()) for k, v in _TOKEN_RE.findall(src)}
+
+
+def _light_tokens() -> dict[str, str]:
+    """_CSS 맨 앞 :root 블록(밝은 토큰)."""
+    start = _CSS.index(":root {")
+    return _tokens(_CSS[start:_CSS.index("}", start)])
+
+
+@functools.lru_cache(maxsize=1)
+def _light_dark_tokens() -> str:
+    """어두운 토큰이 있는 모든 이름을 light-dark(밝음, 어두움)로 묶은 선언 목록."""
+    light = _light_tokens()
+    out = []
+    for name, dark in _tokens(_DARK_TOKENS).items():
+        if name in _PAIRED_LIGHT_DARK:
+            value = _PAIRED_LIGHT_DARK[name]
+        else:
+            lv = light[name]
+            if not (_COLOR_RE.fullmatch(lv) and _COLOR_RE.fullmatch(dark)):
+                raise ValueError(f"{name}: 색 하나가 아닌 값은 _PAIRED_LIGHT_DARK에 짝을 적어야 합니다")
+            value = f"light-dark({lv}, {dark})"
+        out.append(f"    {name}: {value};")
+    return "\n".join(out)
+
+
+_NO_LIGHT_DARK = "@supports not (color: light-dark(#000, #fff))"
+
+
+def _old_browser_fallback(theme_type: str | None) -> str:
+    """light-dark()를 모르는 구형 브라우저용: 서버가 아는 앱 테마로 .stApp 토큰을 고정한다.
+
+    미디어 쿼리(OS 테마)만으로는 앱 메뉴에서 강제한 테마와 어긋날 수 있어서다. 서버 값은
+    재실행 때만 바뀌므로 새 브라우저에선 쓰지 않는다(@supports not). 테마를 모르면 넣지 않는다.
     """
     if theme_type == "dark":
-        dark = ":root {" + _DARK_TOKENS + "}"
+        body = _DARK_TOKENS
     elif theme_type == "light":
-        dark = ""
+        light = _light_tokens()
+        body = "\n" + "\n".join(
+            f"  {name}: {light[name]};" for name in _tokens(_DARK_TOKENS) if name in light
+        ) + "\n"
     else:
-        dark = "@media (prefers-color-scheme: dark) {\n  :root {" + _DARK_TOKENS + "  }\n}"
+        return ""
+    return f"\n/* 구형 브라우저: 앱 테마({theme_type}) 고정 */\n{_NO_LIGHT_DARK} {{\n  .stApp {{{body}  }}\n}}"
+
+
+def build_css(theme_type: str | None = None) -> str:
+    """디자인 시스템 CSS 문자열.
+
+    페이지가 열린 채 기기 테마가 바뀌어도(재실행 없음) 토큰이 따라가도록 두 테마 값을 모두 보내
+    브라우저가 고르게 한다.
+    1) :root 밝은 토큰 + @media (prefers-color-scheme: dark) 어두운 토큰 — 기본 대체 경로
+       (OS 테마를 실시간으로 따른다)
+    2) light-dark()를 아는 브라우저: .stApp에 light-dark(밝음, 어두움) 토큰. Streamlit은 .stApp에
+       color-scheme: light|dark를 현재 앱 테마대로 건다 — 메뉴에서 강제한 테마든 '시스템 설정'이든
+       그 값을 그대로 따라가므로 OS와 앱 테마가 달라도(강제 선택) 어긋나지 않고, 전환도 즉시 반영된다.
+    3) light-dark()를 모르는 구형 브라우저: theme_type(서버가 아는 앱 테마)으로 .stApp 토큰을 고정
+       (@supports not 안 — 새 브라우저의 결과는 theme_type과 무관하게 같다).
+    한계: .stApp 밖(body 바로 아래) 팝오버·툴팁은 :root 토큰(OS 테마)을 따른다 — docs/design-spec.md.
+    """
+    dark = (
+        "@media (prefers-color-scheme: dark) {\n  :root {" + _DARK_TOKENS + "  }\n}\n"
+        "/* Streamlit 앱 테마(.stApp color-scheme)를 그대로 따른다 — 강제 선택·실시간 전환 모두 */\n"
+        "@supports (color: light-dark(#000, #fff)) {\n  .stApp {\n"
+        + _light_dark_tokens()
+        + "\n  }\n}"
+        + _old_browser_fallback(theme_type)
+    )
     return _CSS.replace(_DARK_PLACEHOLDER, dark)
 
 
 def apply_theme() -> None:
     """디자인 시스템 CSS를 주입한다. set_page_config 직후 매 실행마다 호출한다.
 
-    표(st.dataframe Styler)가 st.context.theme.type을 따르므로 lp-* 토큰도 같은
-    판정을 따라야 사용자가 Streamlit 메뉴에서 테마를 바꿨을 때 어긋나지 않는다.
+    테마 판정은 브라우저가 한다(build_css 참고) — 재실행 없이 테마가 바뀌어도 토큰이 따라간다.
+    _current_theme_type은 light-dark()를 모르는 구형 브라우저 대체 블록에만 쓰인다
+    (표 색은 verdict_cell_style_themed가 따로 판정).
     """
     st.markdown(build_css(_current_theme_type()), unsafe_allow_html=True)
 
@@ -547,14 +932,128 @@ def render_brand_header(subtitle: str = "") -> None:
     )
 
 
-def render_step(n: int | str, title: str, container=None) -> None:
-    """번호가 붙은 단계 제목. n은 순서 번호(또는 짧은 기호)."""
+def render_page_intro(title: str, sub: str = "", trust: str = "", container=None) -> None:
+    """첫 화면 소개: 제목 한 줄(22px/600) + 설명(16px) + 신뢰 한 줄(14px 흐린 글자). 장식 없음."""
     target = container if container is not None else st
+    sub_html = f'<p class="lp-intro-sub">{html.escape(sub)}</p>' if sub else ""
+    trust_html = f'<p class="lp-trust">{html.escape(trust)}</p>' if trust else ""
+    target.markdown(
+        '<div class="lp-intro">'
+        f'<h2 class="lp-intro-t">{html.escape(title)}</h2>'
+        f"{sub_html}{trust_html}"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+MODE_ACCENT_SLUGS = ("review", "draft", "guide")
+
+
+def mode_intro_html(slug: str, text: str = "") -> str:
+    """모드 바 아래 한 줄 소개 + 모드 표식(.lp-mode-{slug}).
+
+    본문(.stMain)이 이 표식을 품으면 CSS가 모드별 포인트 색을 고른다.
+    text가 비면 보이지 않는 표식만 남긴다(첫 화면 — 카드 설명이 대신함).
+    """
+    slug = slug if slug in MODE_ACCENT_SLUGS else "review"
+    if not text:
+        return f'<p class="lp-mode-intro lp-mode-{slug} is-marker" aria-hidden="true"></p>'
+    return f'<p class="lp-mode-intro lp-mode-{slug}">{html.escape(text)}</p>'
+
+
+def render_mode_intro(slug: str, text: str = "", container=None) -> None:
+    target = container if container is not None else st
+    target.markdown(mode_intro_html(slug, text), unsafe_allow_html=True)
+
+
+# 완료 단계 체크 아이콘 (인라인 SVG, 외부 요청 없음)
+_CHECK_SVG = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'
+    '<path d="m5 12.5 4.5 4.5L19 7.5"/></svg>'
+)
+
+STEP_STATUS_CLASS = {"완료": "is-done", "지금 할 일": "is-now"}
+
+
+def stepper_html(steps: list[str], current: int) -> str:
+    """진행 표시 HTML. current는 1부터 — 앞 단계는 완료(✓), current는 지금, 뒤는 남음."""
+    total = len(steps)
+    cur = max(1, min(int(current), total)) if total else 0
+    items = []
+    for i, label in enumerate(steps, start=1):
+        if i < cur:
+            cls, mark, state = "is-done", _CHECK_SVG, "완료"
+        elif i == cur:
+            cls, mark, state = "is-now", str(i), "지금"
+        else:
+            cls, mark, state = "is-todo", str(i), "남음"
+        aria = ' aria-current="step"' if i == cur else ""
+        items.append(
+            f'<li class="{cls}"{aria}><span class="n">{mark}</span>'
+            f'<span class="t">{html.escape(label)}</span>'
+            f'<span class="lp-sr">({state})</span></li>'
+        )
+    pct = round(cur / total * 100) if total else 0
+    now_label = html.escape(steps[cur - 1]) if total else ""
+    return (
+        f'<ol class="lp-stepper" aria-label="진행 단계">{"".join(items)}</ol>'
+        f'<div class="lp-stepper-m" aria-hidden="true"><p>{cur}/{total} · {now_label}</p>'
+        f'<div class="lp-progress"><span style="width:{pct}%"></span></div></div>'
+    )
+
+
+def render_stepper(steps: list[str], current: int, container=None) -> None:
+    """작업 흐름 맨 위 얇은 진행 표시(작은 원 + 글자). 모바일은 'n/전체 · 단계' 한 줄."""
+    target = container if container is not None else st
+    target.markdown(stepper_html(steps, current), unsafe_allow_html=True)
+
+
+def render_step(n: int | str, title: str, container=None, status: str = "") -> None:
+    """번호가 붙은 단계 제목. n은 순서 번호(또는 짧은 기호).
+
+    status('완료'/'지금 할 일'/'선택' 등)가 있으면 오른쪽에 작은 상태 칩을 붙인다.
+    """
+    target = container if container is not None else st
+    chip = ""
+    if status:
+        cls = STEP_STATUS_CLASS.get(status, "")
+        chip = f'<span class="lp-step-status {cls}">{html.escape(status)}</span>'
     target.markdown(
         '<div class="lp-step">'
         f'<span class="lp-step-n">{html.escape(str(n))}</span>'
         f'<h3 class="lp-step-t">{html.escape(title)}</h3>'
+        f"{chip}"
         "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+VERDICT_BANNER_CLASS = {"ban": "is-ban", "chk": "is-chk", "ok": "is-ok"}
+
+
+def verdict_banner_html(level: str, title: str, sub: str = "") -> str:
+    cls = VERDICT_BANNER_CLASS.get(level, "is-chk")
+    sub_html = f'<span class="sub">{html.escape(sub)}</span>' if sub else ""
+    return (
+        f'<div class="lp-verdict-banner {cls}" role="status">'
+        f"{html.escape(title)}{sub_html}</div>"
+    )
+
+
+def render_verdict_banner(level: str, title: str, sub: str = "", container=None) -> None:
+    """결과 맨 위 판정 배너 한 줄. level: 'ban'(빨강) · 'chk'(주황) · 'ok'(초록)."""
+    target = container if container is not None else st
+    target.markdown(verdict_banner_html(level, title, sub), unsafe_allow_html=True)
+
+
+def render_checklist(title: str, items: list[str], container=None, numbered: bool = True) -> None:
+    """안내 체크리스트 카드 내용: 제목 + 번호 원(또는 점) 목록. 모두 escape."""
+    target = container if container is not None else st
+    cls = "lp-check" if numbered else "lp-check is-plain"
+    lis = "".join(f"<li><span>{html.escape(t)}</span></li>" for t in items)
+    target.markdown(
+        f'<p class="lp-check-t">{html.escape(title)}</p><ol class="{cls}">{lis}</ol>',
         unsafe_allow_html=True,
     )
 
@@ -665,4 +1164,47 @@ def render_verdict_chips(items: list[tuple[str, int]]) -> None:
         f'<div class="lp-chips">{chips}</div>'
         "</div>",
         unsafe_allow_html=True,
+    )
+
+
+def verdict_class(value) -> str:
+    """판정 문자열(복합 라벨 포함) → 배지 클래스. '확인 필요 · 교사 판단 필요'는 교사 판단 색."""
+    s = str(value)
+    for key in _VERDICT_ORDER:
+        if key in s:
+            return VERDICT_CLASS[key]
+    return "lp-v-adv"
+
+
+def issue_highlight_class(verdict) -> str:
+    """이슈 카드 원문 하이라이트 클래스 — 기재 불가·수정 필요 = 빨강 실선(lp-hl-ban),
+    확인 필요·교사 판단 = 호박 점선(lp-hl-chk), 권고·오탈자 등 = 없음(굵게만)."""
+    s = str(verdict)
+    if "기재 불가" in s or "수정 필요" in s:
+        return "lp-hl-ban"
+    if "확인 필요" in s or "교사 판단" in s:
+        return "lp-hl-chk"
+    return ""
+
+
+def issue_card_html(verdict: str, line, excerpt: str, suggestion: str) -> str:
+    """이슈 카드 머리(판정 칩 + 줄) + 본문(원문 → 수정 제안). 모두 escape, 한 줄 HTML 블록."""
+    def one_line(t) -> str:
+        return html.escape(" ".join(str(t or "").split()))
+
+    line_txt = f"줄 {html.escape(str(line))}" if str(line or "-") != "-" else ""
+    sug = one_line(suggestion)
+    hl = issue_highlight_class(verdict)
+    body = (
+        f'<span class="{hl}">{one_line(excerpt)}</span>' if hl else f"<b>{one_line(excerpt)}</b>"
+    )
+    if sug and sug != "-":
+        body += f'<span class="arrow" aria-label="고치면">→</span><b>{sug}</b>'
+    return (
+        '<div class="lp-issue">'
+        f'<div class="lp-issue-head"><span class="lp-chip {verdict_class(verdict)}">'
+        f"{html.escape(str(verdict))}</span>"
+        f'<span class="lp-issue-line">{line_txt}</span></div>'
+        f'<div class="lp-issue-body">{body}</div>'
+        "</div>"
     )
