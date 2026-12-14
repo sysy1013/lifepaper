@@ -385,7 +385,12 @@ def test_consent_off_sends_nothing(make_app, calls):
     _in_root(lambda: at.checkbox(key="image_consent").uncheck().run())
     assert at.file_uploader(key="image_files").disabled
     assert at.button(key="btn_transcribe").disabled
-    _upload(at, _a(), _b())
+    # streamlit 1.68+: AppTest가 비활성 위젯 조작 자체를 거부(브라우저와 동일) → 그것도 '차단'으로 인정.
+    # 1.59–1.62: 값은 들어가지만 앱이 보내지 않아야 한다(아래 calls 검사).
+    try:
+        _upload(at, _a(), _b())
+    except Exception as e:  # streamlit.testing.v1.errors.AppTestError
+        assert "disabled" in str(e), e
     _rerun(at)
     assert calls["n"] == 1
 

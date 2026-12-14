@@ -10,6 +10,7 @@ import subprocess
 import threading
 
 import pytest
+from _st_compat import state_keys
 
 from core import appkit, gemini, schoolguide
 
@@ -384,7 +385,7 @@ def _ui_text(at, include_markdown=True) -> str:
 def _state_dump(at) -> str:
     ss = at.session_state
     out = []
-    for k in ss.filtered_state.keys() if hasattr(ss, "filtered_state") else []:
+    for k in state_keys(at):  # 1.68+엔 filtered_state가 없어 예전엔 늘 빈 덤프였음
         try:
             out.append(f"{k}={ss[k]!r}")
         except Exception:
