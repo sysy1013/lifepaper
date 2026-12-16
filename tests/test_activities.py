@@ -228,7 +228,9 @@ VIOLATING = "서울대 교수의 특강을 듣고 교외 경시대회에서 대�
 def test_generate_clean_draft_single_call(monkeypatch):
     f = _Factory([CLEAN])
     monkeypatch.setattr("core.gemini._make_model", f)
-    r = gemini.generate_activity_draft("autonomy", {"activities": "학급 회의"}, "", None, "fake-key")
+    r = gemini.generate_activity_draft(
+        "autonomy", {"activities": "학급 회의"}, "", None, "fake-key", auto_diversify=False
+    )
     assert r["text"] == CLEAN and not r["repaired"] and r["violations"] == []
     assert len(f.model.prompts) == 1
     assert "p.19" in r["notice"] and r["ai_tell"]["notice"]
@@ -238,7 +240,9 @@ def test_generate_clean_draft_single_call(monkeypatch):
 def test_generate_violating_draft_triggers_one_repair(monkeypatch):
     f = _Factory([VIOLATING, CLEAN])
     monkeypatch.setattr("core.gemini._make_model", f)
-    r = gemini.generate_activity_draft("career", {"activities": "진로 특강"}, "의학", None, "fake-key")
+    r = gemini.generate_activity_draft(
+        "career", {"activities": "진로 특강"}, "의학", None, "fake-key", auto_diversify=False
+    )
     assert r["repaired"] and r["text"] == CLEAN and r["violations"] == []
     assert len(f.model.prompts) == 2
     repair = f.model.prompts[1]

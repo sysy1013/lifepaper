@@ -171,6 +171,20 @@ def _sentences(text: str) -> list[str]:
 # '~보임'·'~드러남'·'~기름'으로 돌려 막으면 상투 어미(AI 티)가 되므로 권하지 않는다.
 ENDING_REPEAT_HINT = "일부 문장은 입력 자료의 동사(조사함·만듦·물음·고침 등)로 맺거나 두 문장을 하나로 합치기"
 
+# 종결 어미 다양성 기준(하나로 관리) — 생성·다듬기 프롬프트(core.gemini.ENDING_RULES),
+# 로컬 점검(core.endings.ending_variety_reason → needs_polish·validate_polish)이 모두 이 값을 쓴다.
+ENDING_MAX_RUN = 1  # 같은 끝말 연속 허용 수(1 = 이웃 문장 같은 끝말 금지)
+ENDING_MAX_SHARE = 0.25  # 한 끝말이 전체 문장에서 차지할 수 있는 비율
+ENDING_MIN_CAP = 2  # 문장이 적어도 같은 끝말 2번까지는 허용(3번부터 지적)
+ENDING_SHARE_MIN_SENTS = 3  # 몰림은 문장이 이 수 이상일 때 본다
+ENDING_MIN_KINDS = 4  # 문장이 ENDING_KINDS_MIN_SENTS개 이상이면 서로 다른 끝말 수 하한
+ENDING_KINDS_MIN_SENTS = 5
+
+
+def ending_cap(n: int) -> int:
+    """문장 n개에서 같은 끝말을 쓸 수 있는 최대 횟수: max(2, n×25%)."""
+    return max(ENDING_MIN_CAP, int(n * ENDING_MAX_SHARE))
+
 
 # 묶어서 셀 상투적 복합 어미 (그 밖에는 마지막 한 글자: '정리함'·'답함' → '함')
 _COMPOUND_ENDINGS = ("드러남", "성장함", "돋보임", "보임", "기름", "키움", "보여줌", "눈에띔")
@@ -343,6 +357,109 @@ def _clause_shape_findings(sents: list[str]) -> list[dict]:
             )
         )
     return out
+
+
+# 나열식 문장 구조: '~함. ~함. ~함.'처럼 짧은 단문을 이음 없이 늘어놓은 글.
+# 생성 프롬프트의 [문장 구성 원칙](core.gemini.SENTENCE_FLOW_RULES)과 같은 기준을 쓴다.
+LIST_SHORT_CHARS = 30  # 공백 포함 이 글자 수 이하이면서 연결 어미가 없으면 '단문'
+LIST_SHORT_RUN = 3  # 단문이 이만큼 연달아 나오면 나열식
+LIST_MEAN_MIN = 40  # 문장이 LIST_MIN_SENTS개 이상인데 평균 길이가 이보다 짧으면 나열식
+LIST_MIN_SENTS = 5
+LIST_STYLE_HINT = "짧은 두 문장을 '~하고', '~하며', '~한 뒤'로 이어 한 문장으로 써 보세요(사실은 그대로)"
+# 낱말 끝 연결 어미·이음구(~하며·~하고·~한 뒤·~하기 위해·~을 바탕으로·~하도록 등)
+_LINK_RE = re.compile(
+    r"(?:며|면서|고|여|어서|아서|해서|해|뒤|후|위해|바탕으로|써|자|는데|지만|으나|도록|려고|다가|거나)$"
+)
+
+
+def _has_link(sentence: str) -> bool:
+    words = _WORD_RE.findall(sentence)
+    return any(_LINK_RE.search(w) for w in words[:-1])
+
+
+def list_style_metrics(text_or_sents) -> dict:
+    """{n, mean, run} — 문장 수, 평균 길이(공백 포함), 이음 없는 단문 최장 연속 수."""
+    sents = _sentences(text_or_sents) if isinstance(text_or_sents, str) else list(text_or_sents)
+    lengths = [len(s) for s in sents]
+    run = best = 0
+    for s in sents:
+        run = run + 1 if len(s) <= LIST_SHORT_CHARS and not _has_link(s) else 0
+        best = max(best, run)
+    return {
+        "n": len(sents),
+        "mean": statistics.mean(lengths) if lengths else 0.0,
+        "run": best,
+    }
+
+
+def _list_style_findings(sents: list[str]) -> list[dict]:
+    m = list_style_metrics(sents)
+    short_mean = m["n"] >= LIST_MIN_SENTS and m["mean"] < LIST_MEAN_MIN
+    short_run = m["run"] >= LIST_SHORT_RUN
+    if not (short_mean or short_run):
+        return []
+    detail = f"{m['n']}문장 평균 {m['mean']:.0f}자"
+    if short_run:
+        detail += f", 이음 없는 짧은 문장 {m['run']}개가 연달아 나옴"
+    return [
+        _finding(
+            "list_style",
+            "짧은 문장 나열",
+            detail,
+            LIST_STYLE_HINT,
+            m["n"],
+            8,
+            [s for s in sents if len(s) <= LIST_SHORT_CHARS][:3],
+        )
+    ]
+
+
+# 같은 이음말(연결 어미·이음구) 반복: 한 글에서 같은 꼴을 LINK_REPEAT_MAX번 넘게 쓰면 지적.
+LINK_REPEAT_MAX = 2
+_LINK_FORMS: tuple[tuple[str, str], ...] = (
+    (r"(?:하|으|되|이)?며$|면서$", "~하며"),
+    (r"하고$", "~하고"),
+    (r"(?:한|은|난|된)\s?(?:뒤|후)$", "~한 뒤"),
+    (r"위해$", "~하기 위해"),
+    (r"바탕으로$", "~을 바탕으로"),
+    (r"(?:하여|해서)$", "~하여"),
+    (r"통해$", "~을 통해"),
+)
+_LINK_FORM_RES = tuple((re.compile(p), label) for p, label in _LINK_FORMS)
+LINK_REPEAT_HINT = "같은 이음말을 되풀이하지 말고 '~하고', '~한 뒤', '~하기 위해', '~을 바탕으로'처럼 돌려 쓰기"
+
+
+def link_form_counts(text: str) -> dict[str, int]:
+    """이음말 꼴별 사용 횟수(낱말 끝 기준, '~한 뒤'는 두 어절)."""
+    counts: Counter = Counter()
+    for s in _sentences(text or ""):
+        words = _WORD_RE.findall(s)[:-1]  # 마지막 낱말은 종결이라 제외
+        pairs = [" ".join(words[i : i + 2]) for i in range(len(words) - 1)]
+        for rx, label in _LINK_FORM_RES:
+            pool = pairs if label == "~한 뒤" else words
+            counts[label] += sum(1 for w in pool if rx.search(w))
+    return {k: v for k, v in counts.items() if v}
+
+
+def _link_repeat_findings(text: str) -> list[dict]:
+    over = sorted(
+        ((label, n) for label, n in link_form_counts(text).items() if n > LINK_REPEAT_MAX),
+        key=lambda x: -x[1],
+    )
+    if not over:
+        return []
+    label, n = over[0]
+    return [
+        _finding(
+            "repeated_link",
+            "같은 이음말 반복",
+            f"「{label}」 {n}회" + (f" 외 {len(over) - 1}종" if len(over) > 1 else ""),
+            LINK_REPEAT_HINT,
+            n,
+            min(2 * (n - LINK_REPEAT_MAX), 6),
+            [label for label, _n in over],
+        )
+    ]
 
 
 # 항목별(창체) 상투어 — ai_tell_report(category=...)로 받은 항목에서만 본다.
@@ -900,6 +1017,8 @@ def ai_tell_report(
         + _length_findings(sents)
         + _opening_findings(sents)
         + _clause_shape_findings(sents)
+        + _list_style_findings(sents)
+        + _link_repeat_findings(text)
         + _ngram_findings(text)
         + _repeated_np_findings(text, source)
         + _closing_findings(sents)

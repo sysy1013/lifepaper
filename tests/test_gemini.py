@@ -498,18 +498,19 @@ def test_ending_rules_consistent():
         _g.build_activity_system_prompt("career"),
     ):
         assert _g.ENDING_RULES in p
-    assert "40%" in _g.ENDING_RULES and "'돋보임', '인상적임'" in _g.ENDING_RULES
+    assert "25%" in _g.ENDING_RULES and "'돋보임', '인상적임'" in _g.ENDING_RULES
 
 
 def test_ending_rules_diversity_strengthened():
     """종결 어미 다양화 강화 + 기존 금지·사실 보존 원칙 유지."""
     r = _g.ENDING_RULES
     # 기존 유지
-    assert "40% 이상을 차지하지 않게" in r and "두 번 연달아 쓰지 않는다" in r
+    # 강화: 한 끝말 25% 이하(짧은 글 2번까지), 이웃 문장 같은 끝말 금지, 5문장 이상 4가지 이상
+    assert "25% 이하" in r and "2번까지만" in r and "이웃한 두 문장을 같은 끝 글자로 맺지 않는다" in r
     assert "입력 자료의 동사를 그대로 쓴다" in r and "1번 이하" in r
     assert "역량·능력·자질·면모·자세·소양" in r and "'돋보임', '인상적임'은 쓰지 않는다" in r
     # 추가
-    assert "5개 이상이면 서로 다른 종결 어미를 3종 이상" in r
+    assert "5개 이상이면 서로 다른 끝말을 4가지 이상" in r
     for e in ("~함", "~음", "~임", "~됨", "~했음", "~였음", "~하고자 함"):
         assert e in r, e
     assert "입력 동사나 사실을 바꾸지 않는다" in r

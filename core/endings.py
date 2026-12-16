@@ -373,15 +373,19 @@ def length_guard_reason(
     return " / ".join(probs)
 
 
-# 종결 어미 다양성(결정적 검사). ENDING_RULES(프롬프트)와 같은 기준을 로컬에서 센다.
-# - 같은 어미(ending_key)가 ENDING_MAX_RUN 문장을 넘게 연달아 나오면 실패
-#   ('진행함. 확인함. 완성함.' = 「~함」 3연속).
-# - 문장 3개 이상에서 한 어미 비중 50% 초과(문장 5개 이상이면 40% 초과)면 실패.
-ENDING_MAX_RUN = 2
-ENDING_SHARE_MIN_SENTS = 3
-ENDING_SHARE_MAX = 0.5
-ENDING_SHARE_MAX_LONG = 0.4
-ENDING_SHARE_LONG_SENTS = 5
+# 종결 어미 다양성(결정적 검사). ENDING_RULES(프롬프트)와 같은 기준(core.aitell 상수 하나)을 로컬에서 센다.
+# - 같은 어미(ending_key)가 이웃 문장에 연달아 나오면 실패(ENDING_MAX_RUN = 1)
+# - 문장 3개 이상에서 한 어미가 ending_cap(n) = max(2, n×25%)번을 넘으면 실패
+# - 문장 5개 이상이면 서로 다른 어미 4종 이상
+from core.aitell import (  # noqa: E402  (기준값 재노출: 호출부·테스트 호환)
+    ENDING_KINDS_MIN_SENTS,
+    ENDING_MAX_RUN,
+    ENDING_MAX_SHARE,
+    ENDING_MIN_CAP,
+    ENDING_MIN_KINDS,
+    ENDING_SHARE_MIN_SENTS,
+    ending_cap,
+)
 
 
 def _ending_keys(text: str) -> list[str]:
@@ -398,7 +402,7 @@ def _longest_run(keys: list[str]) -> tuple[str, int]:
 
 
 def ending_variety_metrics(text: str) -> dict:
-    """{n, run_key, run, top, top_count, share} — 종결 어미 연속·몰림 수치."""
+    """{n, run_key, run, top, top_count, share, kinds} — 종결 어미 연속·몰림·가짓수 수치."""
     keys = _ending_keys(text)
     run_key, run = _longest_run(keys)
     top, top_count = Counter(keys).most_common(1)[0] if keys else ("", 0)
@@ -409,45 +413,62 @@ def ending_variety_metrics(text: str) -> dict:
         "top": top,
         "top_count": top_count,
         "share": (top_count / len(keys)) if keys else 0.0,
+        "kinds": len(set(keys)),
     }
+
+
+def _variety_flags(m: dict) -> tuple[bool, bool, bool]:
+    run_bad = m["run"] > ENDING_MAX_RUN
+    share_bad = m["n"] >= ENDING_SHARE_MIN_SENTS and m["top_count"] > ending_cap(m["n"])
+    kinds_bad = m["n"] >= ENDING_KINDS_MIN_SENTS and m["kinds"] < ENDING_MIN_KINDS
+    return run_bad, share_bad, kinds_bad
 
 
 def ending_variety_reason(text: str) -> str:
     """종결 어미가 단조로우면 쉬운 말 사유, 아니면 "" (API 불필요·결정적)."""
     m = ending_variety_metrics(text)
+    run_bad, share_bad, kinds_bad = _variety_flags(m)
     probs = []
-    if m["run"] > ENDING_MAX_RUN:
+    if run_bad:
         probs.append(f"「~{m['run_key']}」으로 끝나는 문장이 {m['run']}개 연달아 나옴")
-    if m["n"] >= ENDING_SHARE_MIN_SENTS:
-        cap = ENDING_SHARE_MAX_LONG if m["n"] >= ENDING_SHARE_LONG_SENTS else ENDING_SHARE_MAX
-        if m["share"] > cap:
-            probs.append(
-                f"「~{m['top']}」 어미가 {m['n']}문장 중 {m['top_count']}문장"
-                f"({round(m['share'] * 100)}%)에 몰림"
-            )
+    if share_bad:
+        probs.append(
+            f"「~{m['top']}」 어미가 {m['n']}문장 중 {m['top_count']}문장"
+            f"({round(m['share'] * 100)}%)에 몰림"
+        )
+    if kinds_bad:
+        probs.append(f"{m['n']}문장의 끝말이 {m['kinds']}가지뿐임({ENDING_MIN_KINDS}가지 이상 권장)")
     return " / ".join(probs)
 
 
 def ending_variety_improved(before: str, after: str) -> bool:
-    """after가 before보다 어미 연속·몰림이 나아졌는가(문제가 사라졌거나, 한쪽이 줄고 다른 쪽이 늘지 않음)."""
+    """after가 before보다 어미 연속·몰림·가짓수가 나아졌는가(문제가 사라졌거나, 하나가 나아지고
+    다른 것은 나빠지지 않음)."""
     if not ending_variety_reason(after):
         return True
     b, a = ending_variety_metrics(before), ending_variety_metrics(after)
-    return (a["run"] < b["run"] and a["share"] <= b["share"]) or (
-        a["share"] < b["share"] and a["run"] <= b["run"]
-    )
+
+    def gaps(m):  # (연속 초과, 몰림 초과, 가짓수 부족) — 문장을 합쳐 문장 수가 줄어도 공정하게 비교
+        return (
+            max(0, m["run"] - ENDING_MAX_RUN),
+            max(0, m["top_count"] - ending_cap(m["n"])) if m["n"] >= ENDING_SHARE_MIN_SENTS else 0,
+            max(0, ENDING_MIN_KINDS - m["kinds"]) if m["n"] >= ENDING_KINDS_MIN_SENTS else 0,
+        )
+
+    gb, ga = gaps(b), gaps(a)
+    return all(x <= y for x, y in zip(ga, gb)) and sum(ga) < sum(gb)
 
 
 def needs_polish(text: str, min_score: int = 30, source: str | None = None) -> bool:
-    """자동 다듬기 대상: '같은 어미 반복'·역량형/요약형 맺음이 있거나, AI 티 점수가 min_score
-    이상이거나, 입력 자료(source)에 없는 평가 부사·수식어가 있거나, 종결 어미가 연달아
-    같거나 한 어미에 몰림(ending_variety_reason)."""
+    """자동 다듬기 대상: '같은 어미 반복'·역량형/요약형 맺음·짧은 문장 나열(list_style)이 있거나,
+    AI 티 점수가 min_score 이상이거나, 입력 자료(source)에 없는 평가 부사·수식어가 있거나,
+    종결 어미가 연달아 같거나 한 어미에 몰림(ending_variety_reason)."""
     if not (text or "").strip():
         return False
     rep = ai_tell_report(text)
     kinds = {f["kind"] for f in rep["findings"]}
     return (
-        bool(kinds & {"repeated_ending", "summary_closing"})
+        bool(kinds & {"repeated_ending", "summary_closing", "list_style", "repeated_link"})
         or rep["score"] >= min_score
         or bool(ungrounded_modifiers(text, source))
         or bool(ending_variety_reason(text))
@@ -455,9 +476,11 @@ def needs_polish(text: str, min_score: int = 30, source: str | None = None) -> b
 
 
 def change_summary(v: dict) -> str:
-    """'같은 어미 5→2회 · AI 티 점수 46→22' 형식 요약."""
+    """'문장 6→4개 · 같은 어미 5→2회 · AI 티 점수 46→22' 형식 요약(문장 수는 바뀐 때만)."""
     bs, as_ = v["before_stats"], v["after_stats"]
     parts = []
+    if bs.get("sentences") and as_.get("sentences") and bs["sentences"] != as_["sentences"]:
+        parts.append(f"문장 {bs['sentences']}→{as_['sentences']}개")
     if bs["top_count"]:
         after_cnt = as_["counts"].get(bs["top"], 0)
         parts.append(f"같은 어미 {bs['top_count']}→{after_cnt}회")

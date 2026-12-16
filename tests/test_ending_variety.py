@@ -9,10 +9,11 @@ from core.endings import (
 )
 
 MONO3 = "실험을 진행함. 결과를 확인함. 보고서를 완성함."
+# 끝말이 고루 섞이고 문장이 이어진 글(이웃 문장 같은 끝말 없음, 한 끝말 2번 이하)
 VARIED = (
-    "실험 계획을 세우고 모둠원과 역할을 나눔. 측정한 값을 표로 정리하였음. "
-    "오차가 생긴 까닭을 실의 흔들림에서 찾음. 발표에서 측정 방법의 한계를 설명함. "
-    "받은 질문을 보고서 끝에 덧붙임."
+    "실험 계획을 세우고 모둠원과 역할을 나눈 뒤 측정한 값을 표로 정리하였음. "
+    "오차가 생긴 까닭을 실의 흔들림에서 찾고 측정 방법을 다시 고침. "
+    "발표에서는 측정 방법의 한계를 설명하고 받은 질문을 보고서 끝에 덧붙임."
 )
 
 
@@ -26,20 +27,30 @@ def test_varied_text_passes():
     assert ending_variety_reason(VARIED) == ""
 
 
-def test_two_in_a_row_allowed_but_share_checked():
-    # 2연속은 허용, 4문장 중 2문장(50%)은 상한(50% 초과) 안
-    assert ending_variety_reason("실험을 진행함. 결과를 확인함. 보고서를 씀. 발표 자료는 요약본임.") == ""
-    # 3문장 중 2문장(67%)은 몰림
-    assert "몰림" in ending_variety_reason("실험을 진행함. 결과를 확인함. 보고서를 씀.")
-    # 5문장 이상이면 40% 초과 금지(3/5 = 60%)
-    t = "계획을 세움. 실험을 진행함. 값을 기록함. 표를 만듦. 결과를 발표함."
+def test_adjacent_same_ending_and_share_checked():
+    # 이웃 문장 같은 끝말 금지(ENDING_MAX_RUN = 1)
+    assert "연달아" in ending_variety_reason("실험을 진행함. 결과를 확인함.")
+    # 떨어져 있으면 2번까지는 허용(짧은 글 상한 2)
+    assert ending_variety_reason("실험을 진행함. 보고서를 씀. 결과를 확인함. 발표 자료는 요약본임.") == ""
+    # 3번부터 몰림(8문장 이하에서는 2번이 상한)
+    t = "계획을 세움. 실험을 진행함. 값을 기록하였음. 표를 만듦. 결과를 발표함. 질문에 답하였음. 보고서를 수정함."
     why = ending_variety_reason(t)
     assert "몰림" in why and "연달아" not in why
+    # 5문장 이상이면 끝말 4가지 이상
+    t2 = "계획을 세움. 실험을 진행함. 값을 기록하였음. 표를 만들어 정리함. 결과를 발표하였음."
+    assert "가지뿐" in ending_variety_reason(t2)
+
+
+def test_strict_constants_single_source():
+    from core import aitell, endings
+
+    assert endings.ENDING_MAX_RUN == aitell.ENDING_MAX_RUN == 1
+    assert aitell.ENDING_MAX_SHARE == 0.25 and aitell.ENDING_MIN_KINDS == 4
+    assert [aitell.ending_cap(n) for n in (3, 5, 8, 12)] == [2, 2, 2, 3]
 
 
 def test_short_text_not_flagged():
     assert ending_variety_reason("실험을 진행함.") == ""
-    assert ending_variety_reason("실험을 진행함. 결과를 확인함.") == ""
     assert ending_variety_reason("") == ""
 
 

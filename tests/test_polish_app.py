@@ -157,7 +157,7 @@ def test_activity_caption_when_skipped(make_app, monkeypatch):
     assert "생략(검증 실패)" in _captions(at)
 
 
-# ── 수동 '✍️ 어미 다듬기' (창체) ──
+# ── 수동 '🔗 문장 이어 다듬기' (창체) ──
 def test_activity_manual_polish_with_undo(make_app, monkeypatch):
     monkeypatch.setattr(gemini, "generate_activity_draft_masked", _act_result(REP, ""))
     calls = []
@@ -169,7 +169,7 @@ def test_activity_manual_polish_with_undo(make_app, monkeypatch):
         at.radio(key="act_sec_choice").set_value("자율·자치활동").run()
         at.text_area(key="act_sec_in_autonomy_activities").set_value(ACT).run()
         _btn(at, "초안 생성").click().run()
-        _btn(at, "어미 다듬기").click().run()
+        _btn(at, "문장 이어 다듬기").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -194,9 +194,9 @@ def test_activity_manual_polish_risk_gate(make_app, monkeypatch):
         at.radio(key="act_sec_choice").set_value("자율·자치활동").run()
         at.text_area(key="act_sec_in_autonomy_activities").set_value(ACT).run()
         _btn(at, "초안 생성").click().run()
-        assert _btn(at, "어미 다듬기").disabled
+        assert _btn(at, "문장 이어 다듬기").disabled
         at.checkbox(key="act_sec_autonomy_polish_risk_ack").check().run()
-        assert not _btn(at, "어미 다듬기").disabled
+        assert not _btn(at, "문장 이어 다듬기").disabled
 
     _run(at, go)
     assert not at.exception
@@ -217,7 +217,7 @@ def test_activity_manual_polish_error_is_safe(make_app, monkeypatch):
         at.radio(key="act_sec_choice").set_value("자율·자치활동").run()
         at.text_area(key="act_sec_in_autonomy_activities").set_value(ACT).run()
         _btn(at, "초안 생성").click().run()
-        _btn(at, "어미 다듬기").click().run()
+        _btn(at, "문장 이어 다듬기").click().run()
 
     _run(at, go)
     assert not at.exception
@@ -305,7 +305,7 @@ def test_seteuk_manual_polish_and_undo_and_clear(make_app, monkeypatch):
     def go(at):
         _gen_seteuk(at, toggle=False)
         assert not calls
-        _btn(at, "어미 다듬기").click().run()
+        _btn(at, "문장 이어 다듬기").click().run()
 
     _run(at, go)
     assert not at.exception

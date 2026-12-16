@@ -242,8 +242,8 @@ def test_seteuk_one_click_shows_signal_and_neis_button(make_app, monkeypatch):
     assert any(c.strip() == CLEAN for c in codes)
     labels = [str(e.label) for e in at.expander]
     assert any("더 고치기" in x for x in labels)
-    # 보조 AI 기능은 '더 고치기' 안에 그대로 있다(기능 유지).
-    for text in ("피드백 반영하여 다시 쓰기", "품질 진단 실행", "오탈자 검사 실행", "어미 다듬기"):
+    # 보조 AI 기능은 '더 고치기' 안에 그대로 있다(기능 유지). 문장 이어 다듬기는 분량 조절 아래로 나옴.
+    for text in ("피드백 반영하여 다시 쓰기", "품질 진단 실행", "오탈자 검사 실행", "문장 이어 다듬기"):
         assert any(text in str(b.label) for b in at.button), text
 
 

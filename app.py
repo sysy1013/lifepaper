@@ -577,6 +577,14 @@ BATCH_POST_TITLE = "반 전체 한 번에 다듬기"
 # 초안 화면 단순화(고령 교사 클릭 줄이기): 자주 안 바꾸는 설정은 접고, 보조 AI 기능은 한 곳에 모은다.
 DRAFT_SETTINGS_LABEL = "⚙️ 세부 설정 (보통은 그대로 두세요)"
 MORE_FIX_LABEL = "🛠️ 더 고치기 (필요할 때만)"
+# 수동 다듬기(polish_natural): '~함. ~함.' 나열을 이어지는 문장으로 + 이음구·끝말 다양화(사실 그대로).
+POLISH_BUTTON_LABEL = "🔗 문장 이어 다듬기 (이음구·어미 다양하게)"
+POLISH_BUTTON_HELP = (
+    "'~함. ~함. ~함.'처럼 짧게 끊긴 문장을 '~하고', '~하며', '~한 뒤'로 이어 읽기 좋은 글로 만들고, "
+    "이음말과 문장 끝말(~함·~음·~임·~됨)을 골고루 바꿉니다. 사실·숫자·분량은 그대로 둡니다"
+    "(AI 호출 1회, 검증 실패 시 1회 더). 검증을 통과하지 못하면 본문을 바꾸지 않고, "
+    "바뀐 뒤에도 ↩️ 되돌리기로 원래 글로 돌아갈 수 있습니다."
+)
 NEIS_EXPORT_TITLE = "📋 NEIS용 복사/다운로드"
 NEIS_DOWNLOAD_LABEL = "📥 NEIS용 파일 내려받기"
 SIGNAL_OK_TEXT = "✅ 자동 점검 통과 — 교사 확인 후 입력해 주세요"
@@ -768,7 +776,10 @@ def render_batch_abort_note() -> None:
 
 def reset_review_state() -> None:
     """새 검토 실행 전: 이전 결과·후처리·되돌리기 스택을 지운다(다른 학생 결과가 새지 않게)."""
-    for k in ("review_result", "revised_text", "quality_review", "batch_review", "batch_review_src"):
+    for k in (
+        "review_result", "revised_text", "quality_review", "batch_review", "batch_review_src",
+        "revised_polish_note",
+    ):
         st.session_state.pop(k, None)
     for k in [k for k in st.session_state.keys() if isinstance(k, str)]:
         if k.startswith("proofread_review"):
@@ -5389,9 +5400,22 @@ def render_ending_variety(draft: str) -> int:
     if why:
         st.warning(
             f"✍️ 문장 끝말이 단조로워요: {safe_md(why)} — 일부 문장은 다른 끝말로 맺거나 "
-            f"두 문장을 '~하고', '~하며'로 이어 주세요(🛠️ 더 고치기의 어미 다듬기로도 고칠 수 있어요)."
+            f"두 문장을 '~하고', '~하며'로 이어 주세요('{POLISH_BUTTON_LABEL}' 버튼으로도 고칠 수 있어요)."
         )
-    return int(bool(why))
+    return int(bool(why)) + render_list_style(draft)
+
+
+def render_list_style(draft: str) -> int:
+    """고칠 곳: '~함. ~함. ~함.'처럼 짧은 문장만 늘어놓은 글(로컬 검사). 찾으면 1을 돌려준다."""
+    f = next(
+        (x for x in ai_tell_report(draft or "")["findings"] if x["kind"] == "list_style"), None
+    )
+    if f:
+        st.warning(
+            f"🔗 짧은 문장이 줄줄이 나열돼 있어요({safe_md(f['detail'])}) — {f['hint']}. "
+            f"'{POLISH_BUTTON_LABEL}' 버튼을 누르면 사실은 그대로 두고 이어 줍니다."
+        )
+    return int(bool(f))
 
 
 def render_polish_button(
@@ -5402,25 +5426,28 @@ def render_polish_button(
     base: list[tuple[str, str]] | None = None,
     extra_texts: list[str] | None = None,
     guide_mode: str | None = None,
+    text: str | None = None,
+    on_apply=None,
 ) -> None:
-    """현재 본문(state_key)에 '✍️ 어미 다듬기'(polish_natural)를 수동 실행한다.
+    """현재 본문(state_key)에 '🔗 문장 이어 다듬기'(polish_natural)를 수동 실행한다.
 
     공통 게이트(render_risk_gate)·마스킹 전송·되돌리기(push_undo)·실행 상태 안내를 다른 전송 경로와 같게 쓴다.
     base·extra_texts: 생성 때 맵·원자료(탐지 전용) — 생성 때 잡힌 이름이 본문에 1번만 남아도 가린다.
+    text·on_apply: 본문이 세션 키가 아닌 곳(일괄 초안 항목)에 있을 때 — 본문을 직접 받고, 바뀌면
+    on_apply(이전 본문, 새 본문)를 부른다(되돌리기 보관도 호출부 몫).
     """
-    current = st.session_state.get(state_key, "")
+    current = (st.session_state.get(state_key, "") if text is None else text) or ""
     if not current.strip():
         return
     note_key = f"{widget_key}_polish_note"
     pmap, _pauto = masked_ctx([current, major] + list(extra_texts or []), base=base)
     pok = render_risk_gate([current], f"{widget_key}_polish_risk_ack", pmap, inherit=True)
     if st.button(
-        "✍️ 어미 다듬기",
+        POLISH_BUTTON_LABEL,
         key=f"{widget_key}_polish",
         width="stretch",
         disabled=not pok,
-        help="사실은 그대로 두고 같은 어미 반복·상투 표현·번역투만 다듬습니다(AI 호출 1회, 검증 실패 시 1회 더). "
-        "검증을 통과하지 못하면 본문을 바꾸지 않습니다.",
+        help=POLISH_BUTTON_HELP,
     ):
         if not api_key.strip():
             st.warning(f"⚠️ {AI_OFF_MESSAGE}")
@@ -5441,14 +5468,57 @@ def render_polish_button(
             else:
                 st.session_state[note_key] = res["note"]
                 if res["changed"]:
-                    push_undo(state_key, current)
-                    st.session_state[state_key] = res["text"]
+                    if on_apply is not None:
+                        on_apply(current, res["text"])
+                    else:
+                        push_undo(state_key, current)
+                        st.session_state[state_key] = res["text"]
                     for k in clear_keys:
                         st.session_state.pop(k, None)
-                    record_history("어미 다듬기", res["text"])
+                    record_history("문장 이어 다듬기", res["text"])
                     st.rerun()
     render_action_status(api_key, gate_ok=pok)
     render_polish_note(st.session_state.get(note_key, ""))
+
+
+BATCH_POLISH_PREV = "manual_polish_prev"  # 일괄 초안 항목: 수동 다듬기 직전 본문(되돌리기용, 저장 안 함)
+
+
+def _undo_batch_polish(name: str) -> None:
+    """일괄 초안 항목 되돌리기 on_click: 수동 다듬기 직전 본문으로 돌린다."""
+    for x in st.session_state.get("batch_drafts") or []:
+        if isinstance(x, dict) and x.get("name") == name and x.get(BATCH_POLISH_PREV):
+            x["draft"] = x.pop(BATCH_POLISH_PREV)
+            record_history(f"되돌리기: {name} 초안", "")
+
+
+def render_batch_polish(
+    b: dict, limit_chars: int | None, base: list[tuple[str, str]] | None, extra_texts: list[str]
+) -> None:
+    """일괄 초안 한 학생 항목에 '🔗 문장 이어 다듬기' 버튼(+되돌리기)을 붙인다."""
+
+    def _apply(old: str, new: str) -> None:
+        b[BATCH_POLISH_PREV] = old
+        b["draft"] = new
+
+    render_polish_button(
+        f"batch_{b['name']}",
+        limit_chars or None,
+        f"batch_pol_{b['name']}",
+        base=base,
+        extra_texts=[t for t in extra_texts if t],
+        guide_mode=schoolguide.mode_for_category(str(st.session_state.get(NEIS_ITEM_KEY) or "")),
+        text=b.get("draft") or "",
+        on_apply=_apply,
+    )
+    if b.get(BATCH_POLISH_PREV):
+        st.button(
+            "↩️ 되돌리기",
+            key=f"batch_pol_undo_{b['name']}",
+            help="문장 이어 다듬기 전 초안으로 되돌립니다.",
+            on_click=_undo_batch_polish,
+            args=(b["name"],),
+        )
 
 
 def _review_guide_kw() -> dict:
@@ -5803,6 +5873,11 @@ def render_activity_draft(sec_key: str) -> None:
             source="\n".join(ctx_vals),
             supplement=_activity_supplement_spec(sec, api_key, lim, ctx_raw, major, ctx_vals),
         )
+        # 수동 '문장 이어 다듬기': 나열식 글을 이어진 글로(자동 다듬기는 생성 직후 1회만 돌아
+        # 교사 수정·재작성 뒤엔 돌지 않는다). 찾기 쉽게 분량 조절 바로 아래에 둔다.
+        render_polish_button(
+            text_key, lim, f"act_sec_{sec.key}", extra_texts=ctx_vals, guide_mode=sec_mode
+        )
 
         # NEIS 입력 전 마지막 확인은 주 버튼 바로 위에 둔다.
         render_final_checklist(f"act_sec_{sec.key}")
@@ -5857,13 +5932,6 @@ def render_activity_draft(sec_key: str) -> None:
                         st.error(ai_fail_text(e))
             render_action_status(api_key, gate_ok=rok)
 
-            # 수동 어미 다듬기: 자동 다듬기는 생성 직후 1회(토글 켜짐)만 돌아 교사 수정·재작성 뒤엔
-            # 돌지 않으므로 중복이 아니다 — 지우지 않고 이곳으로 모은다.
-            st.divider()
-            render_sub("어미 다듬기")
-            render_polish_button(
-                text_key, lim, f"act_sec_{sec.key}", extra_texts=ctx_vals, guide_mode=sec_mode
-            )
             render_activity_ai_tell(sec, draft, ctx_raw, summary=_tell_box)
             st.info(
                 "💡 완성된 초안은 **🔍 기재 금지 표현 검토** 모드(생기부 항목 연동)에 붙여넣으면 "
@@ -7123,6 +7191,19 @@ if mode == MODE_REVIEW:
                     render_auto_mask_note(rev2_auto)
                     render_length_adjuster(
                         "revised_text", api_key, rev2_map, neis_limit, "revised"
+                    )
+                    def _apply_revised_polish(old: str, new: str) -> None:
+                        undo_context(st.session_state, "revised_text", review_input_sig)
+                        push_undo("revised_text", old)
+                        st.session_state["revised_text"] = new
+
+                    render_polish_button(
+                        "revised_text",
+                        neis_limit or None,
+                        "revised",
+                        extra_texts=[review["text"]],
+                        on_apply=_apply_revised_polish,
+                        **_review_guide_kw(),
                     )
 
                     recheck = rule_recheck_cached(revised, custom_words)
@@ -8516,6 +8597,15 @@ else:
                 ),
                 supplement=_seteuk_supplement_spec(api_key, target_len, subject, major),
             )
+            # 수동 '문장 이어 다듬기': 자동 다듬기는 토글이 꺼져 있거나 교사가 고친 뒤·피드백 재생성
+            # 뒤에는 돌지 않으므로(생성 직후 1회만) 중복이 아니다. 찾기 쉽게 분량 조절 바로 아래에 둔다.
+            render_polish_button(
+                "draft_text",
+                neis_limit or None,
+                "draft_manual",
+                clear_keys=("quality_draft", "proofread_draft"),
+                base=draft_base_map(),
+            )
 
         with st.container(border=True, key="lp_card_draft_3"):
             render_step(draft_step + 1, "점검·내보내기", status="지금 할 일")
@@ -8683,17 +8773,6 @@ else:
                                 st.error(ai_fail_text(e))
                 render_action_status(api_key, gate_ok=refine_ok)
 
-                # 수동 어미 다듬기: 자동 다듬기는 토글이 꺼져 있거나 교사가 고친 뒤·피드백 재생성 뒤에는
-                # 돌지 않으므로(생성 직후 1회만) 중복이 아니다 — 지우지 않고 이곳으로 모은다.
-                st.divider()
-                render_sub("어미 다듬기")
-                render_polish_button(
-                    "draft_text",
-                    neis_limit or None,
-                    "draft_manual",
-                    clear_keys=("quality_draft", "proofread_draft"),
-                    base=draft_base_map(),
-                )
                 # AI 티 점검: 지금 입력칸의 원문(수행평가·자기평가서·관찰 메모)과 진로로 입력 복붙·진로 맺음·
                 # 근거 없는 수식어까지 본다. 로컬 계산만(전송 없음)이라 마스킹 전 원문을 써도 된다.
                 render_ai_tell_panel(
@@ -8919,6 +8998,7 @@ else:
                 elif b.get("expand_note"):
                     st.caption(f"📏 {b['expand_note']}")
                 render_polish_note(b.get("polish_note") or "")
+                render_batch_polish(b, neis_limit, dpost_map, [entry_major(b), subject])
                 findings = rule_recheck_cached(b["draft"], custom_words)
                 if findings:
                     st.warning(
