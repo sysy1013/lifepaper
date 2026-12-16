@@ -722,6 +722,7 @@ ENDING_RULES = f"""[종결 어미 원칙 — 종결 어미에 관해서는 위 �
 2. 이웃한 두 문장을 같은 끝 글자로 맺지 않는다(~함 다음 ~함 금지). 한 끝 글자는 글 전체 문장 수의 {round(ENDING_MAX_SHARE * 100)}% 이하로, 짧은 글에서도 {ENDING_MIN_CAP}번까지만 쓴다.
 3. 문장이 {ENDING_KINDS_MIN_SENTS}개 이상이면 서로 다른 끝말을 {ENDING_MIN_KINDS}가지 이상 돌려 쓴다.
    쓸 수 있는 명사형 종결 꼴: ~함, ~음, ~임, ~됨, ~했음, ~였음, ~하고자 함, ~기도 함, 입력 동사의 명사형(만듦·나눔·고침·씀).
+   ~하고자 함·~기도 함은 글 전체에서 1~2번까지만 쓰고, ~하곤 함·~애씀은 쓰지 않는다(어색한 꼴).
    ~보임·~드러남은 1번의 '두 어미 합쳐 1번 이하' 제한을 그대로 따른다.
 4. 어미를 바꾸려고 입력 동사나 사실을 바꾸지 않는다. 같은 어미가 이어지면 연결 어미(~하고, ~하며, ~한 뒤)로 두 문장을 한 문장으로 이어 반복을 줄인다.
 5. '돋보임', '인상적임'은 쓰지 않는다."""
@@ -740,6 +741,14 @@ SENTENCE_FLOW_RULES = f"""[문장 구성 원칙 — 나열식 대신 이어지�
 3. 문장 하나는 {ADJUST_SENTENCE_MIN_CHARS}~{ADJUST_SENTENCE_MAX_CHARS}자(평균 약 {ADJUST_CHARS_PER_SENTENCE}자)로, 문장 수는 분량÷{ADJUST_CHARS_PER_SENTENCE} 안팎으로 쓴다. 모든 문장을 같은 꼴로 찍지 말고 연결 어미 수(하나·둘)와 길이를 섞는다.
 4. 같은 연결 어미·이음구(~하며, ~한 뒤, ~을 바탕으로, ~하기 위해)는 이웃 문장에서 되풀이하지 않고 글 전체에서 {LINK_REPEAT_MAX}번까지만 쓰며 돌려 쓴다. 문장 끝은 명사형(~함·~음·~임·~됨)을 지키며 [종결 어미 원칙]대로 다양하게 맺는다.
 5. 분량을 늘릴 때는 문장 수를 늘리지 말고, 원문에 있는 사실 범위에서 기존 문장 안의 절(목적·방법·순서)을 더 자세히 풀어 쓴다."""
+
+# 분량 조절(줄이기·늘리기·풍부하게)·다듬기 공통: 재서술(중복)·문단 나눔·근거 없는 목적/효과 덧붙임 금지.
+# 로컬 가드 core.endings.length_guard_reason(재서술·문단·과도한 확장·목적/효과 서술 검사)와 같은 기준.
+NO_RESTATE_RULES = """[중복·덧붙임 금지 — 목표 분량보다 우선]
+1. 이미 쓴 내용을 다른 말로 다시 쓰지 않는다(재서술 = 중복). 한 사실은 글 전체에서 한 번만 쓴다.
+2. 본문은 한 문단으로 쓴다. 빈 줄이나 줄바꿈으로 문단을 나누지 않는다.
+3. 입력에 없는 목적·효과·의도·평가를 붙이지 않는다('~하도록', '~을 높이고', '~하고자', '부족한 점을 채우려', '미처 다루지 못한', '전달력·이해도를 높임', '애씀' 등). 늘릴 사실이 없으면 그 길이에서 멈춘다.
+4. '~하곤 함', '~하고자 함' 같은 꼴은 글 전체에서 1~2번까지만 쓰고 이웃 문장에 잇달아 쓰지 않는다. '~애씀'은 쓰지 않는다."""
 
 
 
@@ -1998,10 +2007,12 @@ ADJUST_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기�
    원문 정보만으로 더 늘릴 수 없으면 억지로 채우지 말고 그 길이에서 멈춘다.
 3. 활동이 일어난 순서는 그대로 두고, 문장은 아래 [문장 구성 원칙]대로 이어 쓰되 종결은 개조식 명사형 어미(~함·~음·~임·~됨)로 맺는다.
    늘릴 때 짧은 문장을 덧붙이지 말고 기존 문장 안의 절을 연결 어미로 이어 늘린다.
-4. 목표 글자 수 ±5% 이내로 맞춘다(단, 늘릴 때는 위 2번이 우선).
+4. 목표 글자 수 ±5% 이내로 맞춘다(단, 늘릴 때는 위 2번과 아래 [중복·덧붙임 금지]가 우선).
+
+""" + NO_RESTATE_RULES + """
 
 [출력 규칙]
-- 조절된 본문만 출력한다. 설명·제목·서식을 붙이지 않는다.
+- 조절된 본문만 한 문단으로 출력한다. 설명·제목·서식을 붙이지 않는다.
 
 아래 문장 원칙은 줄이거나 풀어 쓰며 새로 고치는 부분에 적용한다(사실 유지·목표 분량이 우선).
 """ + HUMANIZE_RULES + "\n\n" + SENTENCE_FLOW_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
@@ -2014,8 +2025,9 @@ ENRICH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기�
 
 [풍부하게 늘리기 원칙]
 1. 원문에 이미 있는 사실(활동·주제·행동)을 조금 풍부하게 풀어 쓴다.
-   원문에 이미 있는 내용 범위에서 ① 그 활동의 목적·배경 ② 수행 방법과 과정의 단계(대상·방법·순서)
-   ③ 그 활동이 학업·진로 탐구와 이어지는 지점을 자세한 문장으로 풀어 쓴다.
+   원문에 이미 있는 내용 범위에서 ① 그 활동의 목적·배경(원문에 적혀 있을 때만) ② 수행 방법과 과정의 단계(대상·방법·순서)
+   ③ 그 활동이 학업·진로 탐구와 이어지는 지점(원문에 적혀 있을 때만)을 자세한 문장으로 풀어 쓴다.
+   앞에서 쓴 활동을 뒤에서 다른 말로 다시 풀어 쓰지 않는다(재서술은 늘리기가 아니라 중복이다).
 2. 허용: 같은 활동을 더 자세히 서술하기, 원문에 있는 행동을 단계별로 나누어 쓰기.
    단계는 '~한 뒤 ~하고'처럼 이어 쓰고, 원문에 없는 차례 수·횟수('두 번째', '세 차례')를 붙이지 않는다.
 3. 금지: 원문에 없는 새로운 사실(수치, 고유명사(자료명·책·기관·인명), 활동, 수상, 결과)을 지어내지 않는다.
@@ -2024,10 +2036,12 @@ ENRICH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 생기�
 4. 원문 정보만으로 더 늘릴 수 없으면 억지로 채우지 말고 그 길이에서 멈춘다.
 5. 활동이 일어난 순서는 그대로 두고, 문장 수를 늘리기보다 기존 문장 안의 절(목적·방법·순서)을 연결 어미로 이어 풍부하게 한다.
    문장은 아래 [문장 구성 원칙]대로 이어 쓰되 종결은 개조식 명사형 어미(~함·~음·~임·~됨)로 맺는다.
-6. 목표 글자 수 ±5% 이내로 맞춘다(단, 위 3·4번이 우선).
+6. 목표 글자 수 ±5% 이내로 맞춘다(단, 위 3·4번과 아래 [중복·덧붙임 금지]가 우선).
+
+""" + NO_RESTATE_RULES + """
 
 [출력 규칙]
-- 늘린 본문만 출력한다. 설명·제목·서식을 붙이지 않는다.
+- 늘린 본문만 한 문단으로 출력한다. 설명·제목·서식을 붙이지 않는다.
 
 아래 문장 원칙은 풀어 쓰며 새로 쓰는 부분에 적용한다(사실 유지·목표 분량이 우선).
 """ + HUMANIZE_RULES + "\n\n" + SENTENCE_FLOW_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
@@ -2049,6 +2063,7 @@ def adjust_length_with_gemini(
     model: str | None = None,
     guide_mode: str | None = None,
     enrich: bool = False,
+    avoid: str | None = None,
 ) -> str:
     """본문을 목표 글자 수(공백 포함)에 맞게 조절한다. retry면 크게 벗어날 때 1회 재조정.
 
@@ -2056,7 +2071,12 @@ def adjust_length_with_gemini(
     core.length.adjust_to_target이 결과를 직접 재어 재시도하므로 그쪽에서는 retry=False로 부른다.
     guide_mode: 본교 지침 발췌 모드(행특 등, 없으면 공통).
     enrich: '✨ 풍부하게 늘리기' — ENRICH_SYSTEM_PROMPT(원문 사실의 목적·과정·탐구 연결 풀어 쓰기)를 쓴다.
+    avoid: 직전 결과가 로컬 가드(core.endings.length_guard_reason)에 걸린 사유 — 이번 요청에 실어
+    같은 실수(재서술·문단 나눔·없는 목적/효과·과도한 확장)를 피하게 한다. 호출부가 마스킹해 넘긴다.
+    원문이 한 문단이면 결과의 문단 나눔(줄바꿈)은 한 문단으로 합친다(세특·창체·행특은 한 문단).
     """
+    from core.endings import join_paragraphs
+
     system = ENRICH_SYSTEM_PROMPT if enrich else ADJUST_SYSTEM_PROMPT
     llm = _new_model(
         api_key,
@@ -2065,12 +2085,26 @@ def adjust_length_with_gemini(
         temperature=0.3,
         thinking=False,
     )
+    one_para = "\n" not in (text or "").strip()
+
+    def _finish(raw: str) -> str:
+        out = clean_ai_text(raw)
+        return join_paragraphs(out) if one_para else out
+
+    avoid_part = (
+        "[직전 결과가 검증에 실패한 이유 — 이번에는 반드시 피할 것]\n"
+        f"- {avoid}\n"
+        "- 앞 내용을 다시 쓴 문장·입력에 없는 목적/효과 서술은 빼고, 늘릴 사실이 없으면 더 짧게 끝낸다.\n\n"
+        if (avoid or "").strip()
+        else ""
+    )
     prompt = (
         f"{_wrap_sections([f'[원문 — 공백 포함 {len(text)}자]{chr(10)}{text}'])}\n\n"
         f"[목표 분량]\n공백 포함 {target_len}자 (±5% 이내). {_sentence_guidance(target_len)}\n\n"
-        "조절된 본문만 출력하라."
+        f"{avoid_part}"
+        "조절된 본문만 한 문단으로 출력하라."
     )
-    result = clean_ai_text(_gemini_text(llm, prompt))
+    result = _finish(_gemini_text(llm, prompt))
 
     if retry and target_len and abs(len(result) - target_len) / target_len > 0.10:
         delta = len(result) - target_len
@@ -2087,9 +2121,9 @@ def adjust_length_with_gemini(
             f"{_wrap_sections([f'[원문 — 공백 포함 {len(result)}자]{chr(10)}{result}'])}\n\n"
             f"[목표 분량]\n공백 포함 {target_len}자 (±5% 이내). "
             f"현재 {len(result)}자로 {direction}. {_sentence_guidance(target_len)}\n\n"
-            "조절된 본문만 출력하라."
+            "조절된 본문만 한 문단으로 출력하라."
         )
-        result = clean_ai_text(_gemini_text(llm, retry_prompt))
+        result = _finish(_gemini_text(llm, retry_prompt))
     return result
 
 
@@ -2573,9 +2607,10 @@ POLISH_SYSTEM_PROMPT = """너는 대한민국 고등학교 교사이며 학교�
    같은 연결 어미·이음구·종결 어미가 되풀이되면 [종결 어미 원칙]에 따라 내용에 맞게 돌려 쓴다.
 5. 분량은 원문 글자 수보다 8%를 넘게 늘리지 않고 20%를 넘게 줄이지 않으며, 주어진 글자·NEIS Byte 한도를 넘지 않는다. 요약·평가 맺음 문장을 지워 짧아지는 것은 괜찮다.
 6. 기재 금지 표현을 새로 만들지 않는다. 학생 이름·1인칭·2인칭·인칭 대명사를 쓰지 않는다. 원문에 없는 평가 부사·수식어를 새로 넣지 않는다.
-7. 마크다운·글머리표·번호·제목·설명 없이 다듬은 본문만 출력한다.
+7. 마크다운·글머리표·번호·제목·설명 없이 다듬은 본문만 한 문단으로 출력한다.
+8. 요청문에 [끝말 콕 집어 바꾸기]가 있으면 그 번호의 문장 끝말을 반드시 바꾼다(사실·동사는 그대로).
 
-""" + HUMANIZE_RULES + "\n\n" + SENTENCE_FLOW_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
+""" + NO_RESTATE_RULES + "\n\n" + HUMANIZE_RULES + "\n\n" + SENTENCE_FLOW_RULES + "\n\n" + ENDING_RULES + "\n\n" + INPUT_GUARD_RULES + "\n"
 
 
 def _polish_prompt(
@@ -2583,24 +2618,28 @@ def _polish_prompt(
     limit_chars: int | None,
     reasons: list[str] | None = None,
     modifiers: list[str] | None = None,
+    base_len: int | None = None,
 ) -> str:
     """전송용(마스킹된) 본문으로 다듬기 요청문을 만든다. 실패 사유는 숫자·마스킹 토큰만 담는다.
 
     modifiers: 입력 자료에 없는 평가 부사·수식어(고정 어휘 목록에서만 나오므로 개인정보 없음).
+    base_len: 허용 분량을 잴 기준 글자 수(1차 결과를 다시 다듬을 때 처음 원문 길이). 없으면 len(text).
+    끝말이 기준에 못 미치면 [끝말 콕 집어 바꾸기]에 문장 번호별 현재 끝말과 바꿀 번호를 싣는다.
     """
-    from core.endings import ending_stats, ending_variety_reason
+    from core.endings import ending_fix_instruction, ending_stats, ending_variety_reason
 
     rep = ai_tell_report(text or "")
     st = ending_stats(text)
     variety = ending_variety_reason(text)
+    n0 = int(base_len) if base_len else len(text)
     parts = [
         _wrap_sections([f"[원문 — 공백 포함 {len(text)}자, {neis_bytes(text)}Byte]\n{text}"])
     ]
     if limit_chars:
         parts.append(f"[한도]\n{int(limit_chars)}자 이내, {int(limit_chars) * 3}Byte 이내")
     parts.append(
-        f"[허용 분량]\n{int(len(text) * (1 - POLISH_SHRINK_TOLERANCE))}~"
-        f"{int(len(text) * (1 + POLISH_TOLERANCE))}자 (늘리기는 +8%까지, 요약·평가 맺음을 지워 줄이기는 -20%까지)"
+        f"[허용 분량]\n{int(n0 * (1 - POLISH_SHRINK_TOLERANCE))}~"
+        f"{int(n0 * (1 + POLISH_TOLERANCE))}자 (늘리기는 +8%까지, 요약·평가 맺음을 지워 줄이기는 -20%까지)"
     )
     if modifiers:
         parts.append(
@@ -2625,6 +2664,9 @@ def _polish_prompt(
             f"문장이 {ENDING_KINDS_MIN_SENTS}개 이상이면 끝말을 {ENDING_MIN_KINDS}가지 이상 쓰도록 고친다. "
             "어미만 바꾸거나 연결 어미(~하고, ~하며, ~한 뒤)로 문장을 잇고, 동사·사실·숫자는 그대로 둔다."
         )
+    pinpoint = ending_fix_instruction(text)
+    if pinpoint:
+        parts.append(f"[끝말 콕 집어 바꾸기]\n{pinpoint}")
     listing = next((f for f in rep["findings"] if f["kind"] == "list_style"), None)
     if listing:
         parts.append(
@@ -2667,7 +2709,13 @@ def polish_natural(
     첫 호출의 API 오류는 그대로 올린다(호출부가 safe_error로 표시). 재시도 호출 오류는 원문 유지.
     반환: {text, changed, before_stats, after_stats, note, calls, reasons}
     """
-    from core.endings import change_summary, ending_stats, validate_polish
+    from core.endings import (
+        change_summary,
+        ending_stats,
+        ending_variety_improved,
+        ending_variety_reason,
+        validate_polish,
+    )
 
     original = text or ""
     mask_map = mask_map or []
@@ -2683,8 +2731,16 @@ def polish_natural(
 
     mods = ungrounded_modifiers(original, source)
 
-    def attempt(reasons):
-        raw = clean_ai_text(_gemini_text(llm, _polish_prompt(sent, limit_chars, reasons, mods)))
+    def attempt(reasons, base=None, base_mods=None):
+        # base: 다시 다듬을 전송본(1차 결과를 마스킹한 것). 검증은 언제나 처음 원문(original·sent) 기준.
+        prompt = _polish_prompt(
+            sent if base is None else base,
+            limit_chars,
+            reasons,
+            mods if base_mods is None else base_mods,
+            base_len=len(sent),
+        )
+        raw = clean_ai_text(_gemini_text(llm, prompt))
         restored = remove_mask(raw, mask_map)
         v = validate_polish(
             original,
@@ -2713,6 +2769,24 @@ def polish_natural(
         try:
             calls = 2
             out_text, v = attempt(retry_reasons)
+        except Exception:
+            pass
+    elif ending_variety_reason(out_text):
+        # 1차 결과가 검증은 통과했지만 끝말 기준(이웃 같은 끝말·몰림·가짓수)에 못 미침:
+        # 1차 결과의 위반 문장 번호를 다시 콕 집어 1회만 더 다듬는다(호출 상한 2회 그대로).
+        # 2차가 검증(원문 기준 사실·숫자·분량·금지어)을 통과하고 끝말이 나아졌을 때만 바꾼다.
+        try:
+            calls = 2
+            base = apply_mask(out_text, mask_map)  # 전송본(마스킹) 기준으로 사유·번호를 만든다
+            out2, v2 = attempt(
+                [f"직전 결과의 끝말이 기준에 못 미침: {ending_variety_reason(base)}"],
+                base=base,
+                base_mods=ungrounded_modifiers(out_text, source),
+            )
+            if v2["ok"] and (
+                not ending_variety_reason(out2) or ending_variety_improved(out_text, out2)
+            ):
+                out_text, v = out2, v2
         except Exception:
             pass
     if v["ok"]:

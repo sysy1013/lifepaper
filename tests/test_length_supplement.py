@@ -69,8 +69,17 @@ RICH_PARAPHRASE = (
 )
 
 
+# 보충 질문 답(교사가 확인한 사실)이 더해진 입력 — 늘리기 상한이 그만큼 커진다.
+SUPP_FACT = "결과·만든 것: 모둠 실험 보고서와 색 변화 관찰 기록표, 당량점 그래프"
+
+
 def test_guard_passes_rich_purpose_process_paraphrase():
-    assert _guard(RICH_PARAPHRASE) == ""
+    # 입력 두 문장(공백 빼고 61자)으로 165자는 입력 대비 과도한 확장 → 탈락(라이브 회귀: 3배 늘리기)
+    from core.endings import OVER_EXPAND_REASON
+
+    assert _guard(RICH_PARAPHRASE).startswith(OVER_EXPAND_REASON)
+    # 보충 답으로 입력이 늘면 같은 풀어쓰기가 통과(내용 자체는 새 사실 없음)
+    assert length_guard_reason(DRAFT, RICH_PARAPHRASE, SRC + "\n" + SUPP_FACT) == ""
 
 
 @pytest.mark.parametrize(
@@ -349,6 +358,30 @@ def test_enrich_button_same_guard(make_app, monkeypatch):
     assert not at.exception
     assert at.session_state["draft_text"] == DRAFT
     assert REVIEW_TIP not in _captions(at)
+
+
+def test_enrich_over_input_cap_skips_call_and_asks_questions(make_app, monkeypatch):
+    """초안이 이미 입력 분량 상한(입력×2, 공백 제외)을 넘으면 AI를 부르지 않고 보충 질문으로 이끈다."""
+    from core.length import THIN_INPUT_NOTE
+
+    calls = []
+    monkeypatch.setattr(
+        gemini, "adjust_length_with_gemini", lambda t, n, k, **kw: calls.append(n) or t
+    )
+    thin_src = "중화 반응 실험에서 당량점을 찾음."
+    at = make_app()
+
+    def go(at):
+        _setup(at, thin_src, DRAFT)
+        _ack_all(at)
+        _btn(at, ENRICH_BTN).click().run()
+
+    _run(at, go)
+    assert not at.exception
+    assert calls == []  # 호출 없음
+    assert at.session_state["draft_text"] == DRAFT
+    assert THIN_INPUT_NOTE in " ".join(str(w.value) for w in at.warning)
+    assert set(SUPP) <= _keys(at)
 
 
 def test_enrich_button_respects_risk_gate(make_app):

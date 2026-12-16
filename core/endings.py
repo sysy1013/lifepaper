@@ -345,6 +345,217 @@ def validate_polish(
     return out
 
 
+# ──────────────────────────────────────────────
+# 늘리기 결과 내용 가드: 재서술(중복)·문단 나눔·과도한 확장·근거 없는 목적/효과 서술
+# (모두 로컬·결정적. source는 비교에만 쓰고 전송하지 않는다.)
+# ──────────────────────────────────────────────
+
+# 문단: 빈 줄(줄바꿈 2개 이상)로 나뉜 덩어리. 세특·창체·행특 본문은 한 문단이어야 한다.
+_PARA_SPLIT_RE = re.compile(r"\n\s*\n")
+
+
+def paragraph_count(text: str) -> int:
+    """빈 줄로 나뉜 문단 수(빈 글 = 0)."""
+    return len([p for p in _PARA_SPLIT_RE.split(text or "") if p.strip()])
+
+
+def join_paragraphs(text: str) -> str:
+    """줄바꿈·빈 줄을 공백 하나로 합쳐 한 문단으로 만든다(문장 내용은 그대로)."""
+    return re.sub(r"[ \t]*\n[\s]*", " ", (text or "").strip())
+
+
+# 내용 낱말(어간) 비교용: 낱말 끝 조사를 떼고 앞 2음절을 어간으로 본다(형태소 분석기 없이 근사).
+_STEM_PARTICLES = tuple(
+    sorted(
+        (
+            "에서는", "에서도", "으로는", "으로도", "에게서", "에서", "으로", "에게", "까지", "부터",
+            "처럼", "보다", "에는", "에도", "와의", "과의", "들이", "들을", "들의", "들은", "들과",
+            "들에", "를", "을", "이", "가", "은", "는", "의", "에", "로", "와", "과", "도", "만", "들",
+        ),
+        key=len,
+        reverse=True,
+    )
+)
+# 어느 문장에나 흔히 붙는 말(비교에서 뺀다). 1음절은 내용어(표·책·글)만 남기고 기능어를 뺀다.
+_STOP_STEMS = frozenset(
+    "과정 작업 내용 부분 활동 바탕 통해 통한 위해 위한 대한 대해 관한 관해 다양 구체 핵심 모습 방법 "
+    "이를 이러 이와 이후 이에 그리 또한 하여 하는 하고 하며 하기 하면 하였 했음 있는 있음 있게 없는 "
+    "함께 다른 같은 각각 서로 자신 스스로 직접 어떻 어떤 무엇 매우 더욱 특히 수업 시간 중심 따라 "
+    "여러 모든 가지 하나 단계 학생 나누 살펴 생각 대하 위하 통하 관하 되는 되어 되었 된다 한다 "
+    "것 수 등 및 더 또 잘 각 한 그 이 저 때 중 후 뒤 앞 안 밖 점 데 바 뿐 위 간 번 함 임 됨 음 "
+    "해 하 등 곳 때문".split()
+)
+_HANGUL_WORD_RE = re.compile(r"[가-힣]+")
+
+# 재서술 판정 기준(보수적으로 '확실한 중복'만 잡는다 — 근거는 아래 주석)
+RESTATE_MIN_SHARED = 3  # 두 문장이 공유하는 내용 어간이 3개 이상
+RESTATE_PAIR_RATIO = 0.6  # 짧은 쪽 문장 어간의 60% 이상이 겹치면 '같은 말 다시 쓰기'
+RESTATE_FACT_RATIO = 0.6  # 원문·입력 한 문장(사실)의 어간 60% 이상을 떨어진 두 문장이 각각 다시 담으면 중복
+# 근거: 사실을 '단계별로 나누어' 풀어 쓴 이웃 문장은 어간이 1~2개 겹치고(대상 낱말 하나 정도),
+# 실측(생활과 윤리 라이브 결과)에서 앞 문장을 다시 풀어 쓴 문장은 같은 사실의 핵심 어간
+# (표·근거·정리·비교 등) 3~4개를 다시 담았다. 3개·60%면 이웃 문장 나눠 쓰기는 통과하고 재서술은 걸린다.
+
+
+def _stem(word: str) -> str:
+    for p in _STEM_PARTICLES:
+        if len(word) > len(p) and word.endswith(p):
+            word = word[: -len(p)]
+            break
+    return word[:2]
+
+
+def content_stems(sentence: str) -> set[str]:
+    """문장의 내용 어간 집합(조사 제거·앞 2음절, 흔한 말 제외)."""
+    out = set()
+    for w in _HANGUL_WORD_RE.findall(sentence or ""):
+        s = _stem(w)
+        if s and s not in _STOP_STEMS:
+            out.add(s)
+    return out
+
+
+def _norm_sent(s: str) -> str:
+    return re.sub(r"[\s.,!?]", "", s or "")
+
+
+def restated_sentences(after: str, before: str = "", source: str | None = None) -> list[int]:
+    """after에서 앞 내용을 다른 말로 다시 쓴(재서술·중복) 문장 번호(0부터) 목록.
+
+    원문(before)에 그대로 있던 문장은 문제 삼지 않는다(늘리기가 새로 만든 문장만 본다).
+    - 쌍 비교: 앞 문장과 내용 어간 RESTATE_MIN_SHARED개 이상, 짧은 쪽의 RESTATE_PAIR_RATIO 이상 겹침
+    - 사실 비교: 원문·입력의 한 사실 문장을 서로 떨어진(사이에 문장이 있는) 두 문장이 각각
+      RESTATE_FACT_RATIO 이상 다시 담음 — 같은 사실을 뒤에서 한 번 더 풀어 쓴 꼴
+    """
+    sents = _sentences(after or "")
+    old = {_norm_sent(s) for s in _sentences(before or "")}
+    stems = [content_stems(s) for s in sents]
+    facts = [
+        f for f in (content_stems(s) for s in _sentences((before or "") + "\n" + (source or "")))
+        if len(f) >= RESTATE_MIN_SHARED
+    ]
+    out: list[int] = []
+    for j in range(1, len(sents)):
+        if _norm_sent(sents[j]) in old or len(stems[j]) < RESTATE_MIN_SHARED:
+            continue
+        hit = False
+        for i in range(j):
+            shared = stems[i] & stems[j]
+            small = min(len(stems[i]), len(stems[j]))
+            if (
+                small >= RESTATE_MIN_SHARED
+                and len(shared) >= RESTATE_MIN_SHARED
+                and len(shared) / small >= RESTATE_PAIR_RATIO
+            ):
+                hit = True
+                break
+            if j - i >= 2:
+                for f in facts:
+                    need = max(RESTATE_MIN_SHARED, math.ceil(len(f) * RESTATE_FACT_RATIO))
+                    if len(f & stems[i]) >= need and len(f & stems[j]) >= need:
+                        hit = True
+                        break
+                if hit:
+                    break
+        if hit:
+            out.append(j)
+    return out
+
+
+# 과도한 확장: 늘린 결과(공백 제외)가 입력 자료(공백 제외)의 이 배수를 넘으면 지어낸 내용으로 본다.
+# 근거: 입력의 사실을 생기부 문장으로 옮길 때 붙는 조사·연결 어미·대상/방법 풀이는 대략 1.3~1.7배다.
+# 2배를 넘으면 입력에 없는 목적·효과·재서술로 채운 것이다(라이브 사례: 입력 149자 → 478자(약 3.2배),
+# 늘어난 몫 대부분이 '미처 다루지 못한 예시', '전달력을 높이도록', '부족한 점을 채우고자' 같은 덧붙임).
+# 늘리기 전 원문이 이미 이보다 길면 원문 길이까지는 허용한다(줄이기·같은 길이는 막지 않음).
+# 보충 질문 답은 호출부가 source에 더해 넘기므로 그만큼 상한이 늘어난다.
+EXPAND_SOURCE_MAX_RATIO = 2.0
+OVER_EXPAND_REASON = "입력 분량에 비해 너무 늘어남"
+
+
+def _nospace_len(text: str) -> int:
+    return len(re.sub(r"\s", "", text or ""))
+
+
+def expand_cap_nospace(before: str, source: str | None) -> int | None:
+    """늘리기 결과가 넘지 말아야 할 공백 제외 글자 수. 입력 자료가 없으면 None(판단 안 함)."""
+    src = _nospace_len(source)
+    if not src:
+        return None
+    return max(_nospace_len(before), int(src * EXPAND_SOURCE_MAX_RATIO))
+
+
+def over_expansion_reason(before: str, after: str, source: str | None) -> str:
+    cap = expand_cap_nospace(before, source)
+    n = _nospace_len(after)
+    if cap is None or n <= cap:
+        return ""
+    return (
+        f"{OVER_EXPAND_REASON}(입력 {_nospace_len(source)}자 → 결과 {n}자, "
+        f"공백 빼고 {cap}자까지)"
+    )
+
+
+# 입력에 근거 없는 목적·효과·의도·평가 서술. (정규식, 근거로 볼 어간들)
+# 어간 하나라도 원문·입력(공백 제거)에 있으면 근거 있음. 어간이 비면 매치 낱말 자체를 본다.
+# '~하도록'·'~고자'·'~기 위해'는 앞 동사 어간(앞 2음절)이 원문·입력에 있으면(이미 한 활동을 잇는
+# 목적) 허용하고, 없으면 새로 만든 목적절로 본다.
+_PURPOSE_RES = (
+    re.compile(r"([가-힣]+?)(?:하|되|이|히|리|우|기)?도록"),
+    re.compile(r"([가-힣]+?)(?:하|되)?고자(?!료)"),
+    re.compile(r"([가-힣]+?)(?:하)?기\s?위(?:해|하여|한)"),
+)
+UNGROUNDED_CLAIM_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"미처", "미처"),
+    (r"구체적인\s?(?:예시|사례|방안|근거|예)", "구체적"),
+    (r"부족한\s?(?:점|부분)", "부족"),
+    (r"(?:전달력|이해도|완성도|설득력|논리성|사고력|탐구력|표현력)", ""),
+    # 효과 동사('~을 높이고'): 같은 동사 어간(앞 2음절)이 원문·입력에 있으면 근거 있음('@2')
+    (r"(?:높이|넓히|키우|기르|채우|향상시키|증진시키|강화하|심화하)(?:고|며|어|여|는|기|려|었|였)", "@2"),
+    (r"(?:높임|넓힘|키움|채움|향상함|증진함|강화함|심화함)", "@2"),
+    (r"애(?:쓰|썼|씀|써)", "애쓰|애썼|애씀|애써"),
+    (r"노력(?:함|했|하[며고였는])", "노력"),
+    (r"(?:하|되|보|읽|묻|찾|쓰|듣|나누|살피)곤\s?(?:함|했|하였)", "곤"),
+    (r"지속적(?:으로|인)", "지속"),
+    (r"꾸준(?:히|하게)", "꾸준"),
+)
+_CLAIM_PATTERN_RES = tuple((re.compile(p), stems) for p, stems in UNGROUNDED_CLAIM_PATTERNS)
+
+
+def ungrounded_claims(after: str, ref: str | None) -> list[str]:
+    """after에 있지만 원문·입력(ref)에는 근거가 없는 목적·효과·의도·평가 서술(나온 순서·중복 없음).
+
+    ref가 비면 판단할 근거가 없으므로 빈 목록.
+    """
+    src = re.sub(r"\s", "", ref or "")
+    if not src or not (after or "").strip():
+        return []
+    hits: list[tuple[int, str]] = []
+    for rx in _PURPOSE_RES:
+        for m in rx.finditer(after):
+            word = m.group()
+            stem = re.sub(r"\s", "", m.group(1))[:2]
+            if re.sub(r"\s", "", word) in src or (len(stem) == 2 and stem in src):
+                continue
+            hits.append((m.start(), word))
+    for rx, stems in _CLAIM_PATTERN_RES:
+        for m in rx.finditer(after):
+            word = m.group()
+            flat = re.sub(r"\s", "", word)
+            if stems == "@2":
+                keys: tuple[str, ...] = (flat[:2],)
+            elif stems:
+                keys = tuple(s for s in stems.split("|") if s)
+            else:
+                keys = (flat,)
+            if any(k in src for k in keys):
+                continue
+            hits.append((m.start(), word))
+    out: list[str] = []
+    for _pos, w in sorted(hits):
+        if w not in out:
+            out.append(w)
+    return out
+
+
 def length_guard_reason(
     before: str, after: str, source: str | None = None, custom_words=None
 ) -> str:
@@ -354,6 +565,10 @@ def length_guard_reason(
       - 원문·입력에 없던 평가 부사·정도 수식어(ungrounded_modifiers)
       - 원문·입력에 없던 숫자, 성과·외부 인정 표현(fact_token_problems — 빠진 토큰은 줄이기라 허용)
       - 원문에 없던 기재 금지 의심 표현
+      - 원문·입력에 근거 없는 목적·효과·의도·평가 서술(ungrounded_claims)
+      - 앞 내용을 다른 말로 다시 쓴 문장(restated_sentences)
+      - 원문에 없던 문단 나눔(빈 줄)
+      - 입력 분량 대비 과도한 확장(over_expansion_reason, 입력 자료가 있을 때만)
     source는 로컬 판정에만 쓴다(전송 없음).
     """
     after = (after or "").strip()
@@ -370,7 +585,43 @@ def length_guard_reason(
     new_words = sorted(_violation_words(after, custom_words) - _violation_words(before, custom_words))
     if new_words:
         probs.append("기재 금지 의심 표현이 생김: " + ", ".join(f"「{w}」" for w in new_words[:5]))
+    claims = ungrounded_claims(after, ref)
+    if claims:
+        probs.append(
+            "입력에 없던 목적·효과·평가 서술: " + ", ".join(f"「{w}」" for w in claims[:5])
+        )
+    restated = restated_sentences(after, before, source)
+    if restated:
+        probs.append(
+            "앞 내용을 다른 말로 다시 쓴 문장(중복): "
+            + "·".join(str(i + 1) for i in restated[:5])
+            + "번째 문장"
+        )
+    if paragraph_count(after) > max(paragraph_count(before), 1):
+        probs.append("문단이 나뉨(한 문단으로 써야 함)")
+    over = over_expansion_reason(before, after, source)
+    if over:
+        probs.append(over)
     return " / ".join(probs)
+
+
+def repair_expansion(before: str, after: str, source: str | None = None) -> str:
+    """가드에 걸린 늘리기 결과를 로컬로 고친다(지어낸 내용을 새로 만들지 않는 방향으로만).
+
+    - 문단 나눔을 한 문단으로 합침
+    - 앞 내용을 다시 쓴 문장(restated_sentences)을 뺌 — 같은 사실이 앞에 이미 있으므로 사실 손실 없음
+    고친 결과는 호출부가 가드를 다시 통과시켜야 쓴다.
+    """
+    out = join_paragraphs(after) if paragraph_count(after) > max(paragraph_count(before), 1) else (after or "").strip()
+    drop = set(restated_sentences(out, before, source))
+    if drop:
+        sents = _sentences(out)
+        out = " ".join(
+            s if s.endswith((".", "!", "?")) else s + "."
+            for k, s in enumerate(sents)
+            if k not in drop
+        )
+    return out
 
 
 # 종결 어미 다양성(결정적 검사). ENDING_RULES(프롬프트)와 같은 기준(core.aitell 상수 하나)을 로컬에서 센다.
@@ -439,6 +690,80 @@ def ending_variety_reason(text: str) -> str:
     if kinds_bad:
         probs.append(f"{m['n']}문장의 끝말이 {m['kinds']}가지뿐임({ENDING_MIN_KINDS}가지 이상 권장)")
     return " / ".join(probs)
+
+
+# '콕 집어' 어미 보정: 바꿀 문장 번호와 권할 끝말(다듬기 요청문에 그대로 싣는다).
+# 권할 끝말 후보(ending_key 기준 — '했음'·'였음'·'물음'은 모두 '음'으로 센다).
+_SUGGEST_ENDINGS: tuple[tuple[str, str], ...] = (
+    ("음", "~음(했음·였음·물음)"),
+    ("임", "~임"),
+    ("됨", "~됨"),
+    ("", "입력 동사의 명사형(만듦·나눔·고침·씀)"),
+)
+
+
+def ending_fix_plan(text: str) -> dict:
+    """문장별 현재 끝말과, 기준(이웃 같은 끝말 금지·한 끝말 ending_cap(n) 이하·5문장 이상 4종 이상)을
+    맞추려면 끝말을 바꿔야 할 문장 번호(1부터)를 결정적으로 고른다.
+
+    반환: {sentences, keys[끝말 키 목록], fix[바꿀 문장 번호], suggest[권할 끝말 설명], cap}
+    """
+    sents = _sentences(text or "")
+    keys = [_ending(s) for s in sents]
+    idx = [i for i, k in enumerate(keys) if k]
+    n = len(idx)
+    cap = ending_cap(n) if n >= ENDING_SHARE_MIN_SENTS else n
+    marked: set[int] = set()
+    # 1) 이웃 같은 끝말: 연속 구간에서 두 번째·네 번째…를 바꾼다
+    for a, b in zip(idx, idx[1:]):
+        if keys[a] == keys[b] and a not in marked:
+            marked.add(b)
+    # 2) 몰림: 바꾸지 않을 문장 중 한 끝말이 cap을 넘으면 뒤에서부터 더 바꾼다
+    for k in set(keys[i] for i in idx):
+        keep = [i for i in idx if keys[i] == k and i not in marked]
+        while len(keep) > cap:
+            marked.add(keep.pop())
+    # 3) 가짓수: 바꿀 문장마다 새 끝말이 하나씩 생긴다고 보고, 그래도 모자라면 가장 흔한 끝말에서 더 바꾼다
+    if n >= ENDING_KINDS_MIN_SENTS:
+        while True:
+            keep = [i for i in idx if i not in marked]
+            kinds = len({keys[i] for i in keep}) + min(len(marked), len(_SUGGEST_ENDINGS))
+            if kinds >= ENDING_MIN_KINDS or not keep:
+                break
+            top = Counter(keys[i] for i in keep).most_common(1)[0][0]
+            marked.add([i for i in keep if keys[i] == top][-1])
+    counts = Counter(keys[i] for i in idx if i not in marked)
+    leaving = {keys[i] for i in marked}  # 바꿀 문장의 지금 끝말은 권하지 않는다
+    suggest = [
+        label
+        for k, label in _SUGGEST_ENDINGS
+        if not k or (counts.get(k, 0) < cap and k not in leaving)
+    ]
+    return {
+        "sentences": len(sents),
+        "keys": keys,
+        "fix": sorted(i + 1 for i in marked),
+        "suggest": suggest,
+        "cap": cap,
+    }
+
+
+def ending_fix_instruction(text: str) -> str:
+    """다듬기 요청문에 넣을 '문장 번호별 끝말 바꾸기' 지시. 고칠 곳이 없으면 ""."""
+    plan = ending_fix_plan(text)
+    if not plan["fix"]:
+        return ""
+    cur = ", ".join(
+        f"{i + 1}번 ~{k}" if k else f"{i + 1}번 (끝말 없음)" for i, k in enumerate(plan["keys"])
+    )
+    nums = "·".join(str(i) for i in plan["fix"])
+    return (
+        f"문장별 현재 끝말: {cur}\n"
+        f"→ {nums}번째 문장의 끝말을 " + "·".join(f"「{s}」" for s in plan["suggest"])
+        + " 중 내용에 맞는 것으로 바꿀 것.\n"
+        f"바꾼 뒤에도 이웃 문장 끝말이 겹치지 않게, 한 끝말은 {plan['cap']}번 이하로 둔다. "
+        "문장을 합치면 합친 문장의 끝말도 이웃과 겹치지 않게 한다. 동사·사실·숫자는 그대로 둔다."
+    )
 
 
 def ending_variety_improved(before: str, after: str) -> bool:

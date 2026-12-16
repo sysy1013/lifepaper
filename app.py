@@ -245,9 +245,11 @@ from core.length import (
     ACTION_EXPAND,
     ACTION_OK,
     EXPAND_REVIEW_TIP,
+    THIN_INPUT_NOTE,
     UNIT_BYTES,
     UNIT_CHARS,
     adjust_to_target,
+    expand_cap,
     auto_expand,
     auto_expand_note,
     length_action,
@@ -258,7 +260,7 @@ from core.length import (
     summary_line,
     unit_label,
 )
-from core.endings import ending_variety_reason, length_guard_reason
+from core.endings import ending_variety_reason, length_guard_reason, repair_expansion
 from core.ocr import (
     ALLOWED_EXTENSIONS,
     UNCERTAIN_MARK,
@@ -2298,12 +2300,17 @@ def _length_adjust_fn(
     if enrich:
         extra["enrich"] = True
 
-    def fn(text: str, char_target: int) -> str:
+    def fn(text: str, char_target: int, avoid: str | None = None) -> str:
+        kw = dict(extra)
+        if avoid:
+            # 직전 결과가 가드에 걸린 사유(로컬 판정 문구) — 전송 전 같은 맵으로 가린다.
+            kw["avoid"] = apply_mask(avoid, mask_map)
         adjusted = adjust_length_with_gemini(
-            apply_mask(text, mask_map), char_target, api_key, retry=False, **extra
+            apply_mask(text, mask_map), char_target, api_key, retry=False, **kw
         )
         return remove_mask(adjusted, mask_map)
 
+    fn.accepts_avoid = True  # core.length.adjust_to_target가 탈락 사유를 다음 요청에 싣는다
     return fn
 
 
@@ -2366,7 +2373,8 @@ def length_repair(original: str, source: str | None):
     ref = (original or "") + "\n" + (source or "")
 
     def repair(after: str) -> str:
-        return strip_ungrounded_modifiers(after, ref)
+        # 문단 합치기·앞 내용 재서술 문장 빼기(사실 손실 없음) 뒤 근거 없는 수식어 낱말 지우기.
+        return strip_ungrounded_modifiers(repair_expansion(original, after, source), ref)
 
     return repair
 
@@ -2684,21 +2692,47 @@ def render_length_adjuster(
             )
     if enrich_clicked:
         clicked = True
+    # 늘리기 상한: 입력 자료 분량 대비 배율(가드의 과도한 확장 검사와 같은 기준). 입력이 없으면 없음.
+    cap = expand_cap(text, guard_src, unit) if action == ACTION_EXPAND and guard_src else None
+    if clicked and api_key.strip() and cap is not None and cap <= cur:
+        # 이미 입력이 뒷받침하는 만큼 썼다 — AI를 부르지 않고(호출 절약) 보충 질문으로 이끈다.
+        st.session_state[result_key] = {
+            "line": summary_line(
+                int(target), {"unit": unit, "ok": False, "final": cur, "note": THIN_INPUT_NOTE}
+            ),
+            "ok": False,
+            "text": text,
+            "short": True,
+            "final": cur,
+            "before": cur,
+            "unit": unit,
+            "enrich": bool(enrich_clicked),
+        }
+        st.rerun()
     if clicked:
         if not api_key.strip():
             st.warning(f"⚠️ {AI_OFF_MESSAGE}")
         else:
+            eff_target = min(int(target), cap) if cap is not None else int(target)
             with st.spinner("분량 맞추는 중…"):
                 try:
                     res = adjust_to_target(
                         text,
-                        int(target),
+                        eff_target,
                         unit,
                         _length_adjust_fn(api_key, mask_map, guide_mode, enrich=enrich_clicked),
                         # 가드·복구는 두 모드 모두 같다(약화 없음).
                         reject_fn=length_guard(text, guard_src),
                         repair_fn=length_repair(text, guard_src),
                     )
+                    if eff_target < int(target) and length_action(res["final"], int(target)) == ACTION_EXPAND:
+                        # 입력 분량 상한까지만 늘렸다 — 더 늘리려면 보충 질문에 답하도록 안내.
+                        res = {
+                            **res,
+                            "ok": False,
+                            "short": True,
+                            "note": " / ".join(n for n in (res.get("note"), THIN_INPUT_NOTE) if n),
+                        }
                     note_ai_ok()
                     if res["text"] != text:
                         push_undo(state_key, text)

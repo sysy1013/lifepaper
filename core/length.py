@@ -14,7 +14,24 @@ import re
 import unicodedata
 from typing import Callable
 
+from core.endings import OVER_EXPAND_REASON, expand_cap_nospace
 from core.rules import neis_bytes
+
+# 입력이 얇아 더 늘리면 없는 내용이 섞일 때의 안내(교사용 쉬운 말).
+THIN_INPUT_NOTE = "입력 내용이 적어 더 늘리면 없는 내용이 섞여요. 아래 질문에 답하면 그 내용으로 늘려요"
+
+
+def expand_cap(text: str, source: str | None, unit: str) -> int | None:
+    """늘리기 상한(unit 기준): 입력 자료 분량 × core.endings.EXPAND_SOURCE_MAX_RATIO(공백 제외)를
+    지금 본문의 공백·바이트 비율로 환산한다. 입력 자료가 없으면 None(상한 없음).
+    가드(length_guard_reason의 과도한 확장 검사)와 같은 기준이라, 이 값을 넘게 요청하면 탈락한다.
+    """
+    cap = expand_cap_nospace(text, source)
+    if cap is None:
+        return None
+    body = re.sub(r"\s", "", text or "")
+    per = measure(text, unit) / max(len(body), 1)  # 공백 제외 1글자당 unit
+    return int(cap * per)
 
 UNIT_CHARS = "chars"
 UNIT_BYTES = "bytes"
@@ -304,9 +321,15 @@ def adjust_to_target(
 
     candidates: list[str] = []
     tries = 0
+    # adjust_fn이 avoid(직전 결과가 가드에 걸린 사유)를 받으면 다음 요청에 실어 같은 실수를 피하게 한다
+    # (호출 횟수는 그대로 max_tries). 가짜 함수 등 받지 않는 함수는 예전처럼 (본문, 글자 수)만 받는다.
+    takes_avoid = bool(getattr(adjust_fn, "accepts_avoid", False))
     for _ in range(max(max_tries, 1)):
         try:
-            res = (adjust_fn(text, ask) or "").strip()
+            if takes_avoid and rejected:
+                res = (adjust_fn(text, ask, avoid=rejected[-1]) or "").strip()
+            else:
+                res = (adjust_fn(text, ask) or "").strip()
         except Exception:
             if not candidates:
                 raise
@@ -344,7 +367,11 @@ def adjust_to_target(
                     t, in_band(t), unit, tries, f"{guard_note} — 원문에서 {how}", True
                 )
                 return {**res, "rejected": rejected}
-        res = _result(text, False, unit, tries, f"{guard_note} — 원문을 유지했습니다.")
+        if expanding and any(OVER_EXPAND_REASON in r for r in rejected):
+            # 입력이 얇아 더 늘리면 없는 내용이 섞이는 경우: 보충 질문으로 이끈다(쉬운 말).
+            res = _result(text, False, unit, tries, THIN_INPUT_NOTE)
+        else:
+            res = _result(text, False, unit, tries, f"{guard_note} — 원문을 유지했습니다.")
         return {**res, "rejected": rejected, "short": expanding}
     if not candidates:
         return _result(text, False, unit, tries, "AI가 빈 결과를 돌려주어 원문을 유지했습니다.")
